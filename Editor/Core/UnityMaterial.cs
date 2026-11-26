@@ -108,6 +108,8 @@ public sealed class UnityMaterial
 	/// <summary>The pipeline the material's shader belongs to. HDRP's shader source lives in Packages/,
 	/// which Unity never exports, so its guid in the known-pipeline table is the only evidence there is.</summary>
 	public UnityPipeline Pipeline { get; private set; }
+	/// <summary>True when the material's shader guid resolves to a .shadergraph asset. Keeps Pipeline == Unknown (report-only), while allowing emission-keyword gating.</summary>
+	public bool IsShaderGraph { get; set; }
 	static readonly Regex GuidPattern = new( @"guid:\s*([a-fA-F0-9]{32})" );
 
 	public static IEnumerable<string> References( string text ) => GuidPattern.Matches( text )
@@ -346,7 +348,9 @@ public sealed class UnityMaterial
 		// URP gates SampleEmission on the _EMISSION keyword (Shaders/Utils/Emission.hlsl; the GUI
 		// derives that keyword from globalIlluminationFlags, not from _EmissionColor). A mask or a
 		// colour without the keyword cannot glow, so no Self Illum section and no F_SELF_ILLUM.
-		if ( Urp && emission != null && !HasValidKeyword( "_EMISSION" ) ) emission = null;
+		// Report-only Shader Graph materials also carry stale _EmissionMap references when _EMISSION
+		// is not valid; suppress fabricated self-illumination without changing their Pipeline.
+		if ( (Urp || IsShaderGraph) && emission != null && !HasValidKeyword( "_EMISSION" ) ) emission = null;
 		if ( metal != null ) Feature( "F_METALNESS_TEXTURE 1" );
 		if ( AlphaTest ) Feature( "F_ALPHA_TEST 1" );
 		if ( Backfaces ) Feature( "F_RENDER_BACKFACES 1" );
