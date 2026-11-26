@@ -1595,7 +1595,51 @@ internal static class UnityPrefabExport
 				else if ( ById.TryGetValue( childId, out var childTransform ) && !childTransform.Stripped && !skinned.DroppedObjects.Contains( IdOf( Field( childTransform.Body, "m_GameObject" ) ) ) )
 					children.Add( Node( childTransform, false, chain, owed, skips ) );
 			}
+			DeduplicateLodRenderers( children );
 			return node;
+		}
+
+		/// <summary>
+		/// When LOD levels are packed into one LOD-aware .vmdl, Unity's sibling *_LOD1..N child
+		/// objects resolve to that same .vmdl and would otherwise render 2x-4x overlapping copies.
+		/// Drop the redundant ModelRenderer from lower-LOD siblings while keeping the node itself.
+		/// </summary>
+		static void DeduplicateLodRenderers( JsonArray children )
+		{
+			var lod0Models = new HashSet<(string Base, string Model)>();
+			foreach ( var child in children.OfType<JsonObject>() )
+			{
+				var childName = child["Name"]?.GetValue<string>();
+				if ( string.IsNullOrEmpty( childName ) || (UnityLod.Level( childName ) ?? 0) != 0 ) continue;
+				if ( child["Enabled"]?.GetValue<bool>() == false ) continue;
+				if ( child["Components"] is not JsonArray comps ) continue;
+				foreach ( var comp in comps.OfType<JsonObject>() )
+				{
+					if ( comp["__type"]?.GetValue<string>() != "Sandbox.ModelRenderer" ) continue;
+					if ( comp["__enabled"]?.GetValue<bool>() == false ) continue;
+					if ( comp["Model"]?.GetValue<string>() is string model && !string.IsNullOrEmpty( model ) )
+						lod0Models.Add( (UnityLod.Base( childName ).ToLowerInvariant(), model.ToLowerInvariant()) );
+				}
+			}
+			if ( lod0Models.Count == 0 ) return;
+			foreach ( var child in children.OfType<JsonObject>() )
+			{
+				var childName = child["Name"]?.GetValue<string>();
+				if ( string.IsNullOrEmpty( childName ) || (UnityLod.Level( childName ) ?? 0) <= 0 ) continue;
+				if ( child["Components"] is not JsonArray comps ) continue;
+				var lodBase = UnityLod.Base( childName ).ToLowerInvariant();
+				for ( var i = comps.Count - 1; i >= 0; i-- )
+				{
+					if ( comps[i] is JsonObject comp
+						&& comp["__type"]?.GetValue<string>() == "Sandbox.ModelRenderer"
+						&& comp["Materials"] == null
+						&& comp["Model"]?.GetValue<string>() is string model
+						&& lod0Models.Contains( (lodBase, model.ToLowerInvariant()) ) )
+					{
+						comps.RemoveAt( i );
+					}
+				}
+			}
 		}
 
 		/// <summary>

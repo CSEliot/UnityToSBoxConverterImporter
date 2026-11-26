@@ -422,18 +422,37 @@ public static class UnityImport
 					{
 						var key = slot.ToLowerInvariant() + ".vmat";
 						if ( remaps.ContainsKey( key ) ) continue;
-						var owners = renderersByMesh.Where( b => b.EffectiveSlots.Contains( slot, StringComparer.OrdinalIgnoreCase ) ).ToArray();
-						if ( !owners.Any( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 ) ) continue;
-						var family = UnityModel.LodBase( owners[0].Mesh );
-						var lowerSlots = renderersByMesh
-							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 && UnityModel.LodBase( b.Mesh ).Equals( family, StringComparison.OrdinalIgnoreCase ) )
-							.SelectMany( b => b.EffectiveSlots ).ToHashSet( StringComparer.OrdinalIgnoreCase );
-						var peer = renderersByMesh
+						var lowerOwners = renderersByMesh
+							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 && b.EffectiveSlots.Contains( slot, StringComparer.OrdinalIgnoreCase ) )
+							.ToArray();
+						if ( lowerOwners.Length == 0 ) continue;
+						var owner = lowerOwners[0];
+						var family = UnityModel.LodBase( owner.Mesh );
+						var lod0Meshes = renderersByMesh
 							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) == 0 && UnityModel.LodBase( b.Mesh ).Equals( family, StringComparison.OrdinalIgnoreCase ) )
+							.ToArray();
+						string peer = null;
+						// 1. Prefer the same slot index on the family's LOD0 mesh.
+						var slotIndex = Array.FindIndex( owner.Slots, s => s.Equals( slot, StringComparison.OrdinalIgnoreCase ) );
+						if ( slotIndex >= 0 )
+							peer = lod0Meshes
+								.Where( b => slotIndex < b.Slots.Length )
+								.Select( b => b.Slots[slotIndex].ToLowerInvariant() + ".vmat" )
+								.FirstOrDefault( remaps.ContainsKey );
+						// 2. Otherwise prefer a remapped LOD0 slot not already used by this lower-LOD mesh itself.
+						peer ??= lod0Meshes
 							.SelectMany( b => b.EffectiveSlots )
-							.Where( s => !lowerSlots.Contains( s ) && remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
+							.Where( s => !owner.EffectiveSlots.Contains( s, StringComparer.OrdinalIgnoreCase ) && remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
 							.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
-							.Select( s => s.ToLowerInvariant() + ".vmat" ).FirstOrDefault();
+							.Select( s => s.ToLowerInvariant() + ".vmat" )
+							.FirstOrDefault();
+						// 3. Final fallback: any remapped LOD0 slot in the same LOD family.
+						peer ??= lod0Meshes
+							.SelectMany( b => b.EffectiveSlots )
+							.Where( s => remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
+							.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
+							.Select( s => s.ToLowerInvariant() + ".vmat" )
+							.FirstOrDefault();
 						if ( peer != null ) remaps[key] = remaps[peer];
 					}
 					var defaultMaterial = prefabMaterials.Length == 1 && info.PrefabSlotMaterials.Count == 0 && info.AssignmentWarnings.Count == 0 ? MaterialFor( prefabMaterials[0] ) : null;
@@ -905,6 +924,27 @@ public static class UnityImport
 				remaps[slot.ToLowerInvariant() + ".vmat"] = materialFor( material );
 			}
 			var family = families.First( f => f[0].Equals( mesh, StringComparison.OrdinalIgnoreCase ) );
+			// Fill any distinct slots declared by lower LODs in the same split family.
+			var lod0Renderer = info.RendererSlots.Values.FirstOrDefault( b => b.Mesh.Equals( family[0], StringComparison.OrdinalIgnoreCase ) );
+			var lod0Slots = lod0Renderer?.EffectiveSlots.ToArray() ?? Array.Empty<string>();
+			foreach ( var lower in family.Skip( 1 ) )
+			{
+				if ( info.MeshSlotMaterials.TryGetValue( lower, out var lowerAssigned ) )
+					foreach ( var (slot, guid) in lowerAssigned )
+						if ( selected.FirstOrDefault( a => a.Guid.Equals( guid, StringComparison.OrdinalIgnoreCase ) && materialFor( a ) != null ) is UnityAsset mat )
+							remaps.TryAdd( slot.ToLowerInvariant() + ".vmat", materialFor( mat ) );
+				var lowerRenderer = info.RendererSlots.Values.FirstOrDefault( b => b.Mesh.Equals( lower, StringComparison.OrdinalIgnoreCase ) );
+				if ( lowerRenderer == null ) continue;
+				var lowerSlots = lowerRenderer.EffectiveSlots.ToArray();
+				for ( var i = 0; i < lowerSlots.Length; i++ )
+				{
+					var key = lowerSlots[i].ToLowerInvariant() + ".vmat";
+					if ( remaps.ContainsKey( key ) ) continue;
+					var peerKey = i < lod0Slots.Length ? lod0Slots[i].ToLowerInvariant() + ".vmat" : null;
+					var target = peerKey != null && remaps.TryGetValue( peerKey, out var indexed ) ? indexed : remaps.Values.FirstOrDefault();
+					if ( target != null ) remaps[key] = target;
+				}
+			}
 			groups.Add( new( family, remaps ) );
 		}
 		return groups;
