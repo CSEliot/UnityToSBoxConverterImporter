@@ -97,8 +97,9 @@ public static class UnityImport
 			if ( albedo == null ) continue;
 			var directory = Path.GetDirectoryName( material.Path )?.Replace( '\\', '/' );
 			var candidate = GeneratedPath( string.IsNullOrEmpty( directory ) ? albedo : directory + "/" + albedo );
-			// Several Unity materials can share one albedo; only the first may claim the texture's name.
-			if ( candidate != fallback && !taken.Add( candidate ) ) continue;
+			// Several Unity materials can share one albedo; only the first may claim the texture's name,
+			// and a material whose albedo matches its own name must keep itself in `taken`.
+			if ( candidate == fallback || !taken.Add( candidate ) ) continue;
 			result[material.Guid] = candidate;
 			taken.Remove( fallback );
 		}

@@ -32,7 +32,20 @@ public sealed class UnityMaterial
 	bool shaderTranslucent;
 	bool terrainLayer;
 	HashSet<string> declaredProperties;
-	static readonly string[] ColorProperties = { "_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap" };
+	static readonly string[] ColorProperties =
+	{
+		"_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap",
+		"_Albedo_Map", "_Base_Map", "_Leaf_Texture", "_Trunk_Texture",
+		"_Main_Texture", "_Base_Albedo", "_Base_Texture", "_Top_Albedo",
+		"_Triplanar_Texture_Top", "_Triplanar_Texture_Side", "_Triplanar_Texture_Bottom"
+	};
+	static readonly string[] NormalProperties =
+	{
+		"_BumpMap", "_Normal", "_NormalMap",
+		"_Normal_Map", "_Leaf_Normal", "_Trunk_Normal", "_Normal_Texture",
+		"_Base_Normal", "_Top_Normal",
+		"_Triplanar_Normal_Texture_Top", "_Triplanar_Normal_Texture_Side", "_Triplanar_Normal_Texture_Bottom"
+	};
 	public IEnumerable<string> ColorTextureGuids => ColorProperties.Where( Textures.ContainsKey ).Select( p => Textures[p] );
 	/// <summary>Serialized valid/legacy shader keywords; pipeline tables use this as guid evidence.</summary>
 	public bool HasKeyword( string keyword ) => keywords.Contains( keyword );
@@ -58,6 +71,7 @@ public sealed class UnityMaterial
 	/// <summary>HDRP keeps the authored cutoff in _AlphaCutoff and mirrors it to _Cutoff for GI baking;
 	/// prefer the original, and fall back to Standard's _Cutoff for everything else.</summary>
 	double AlphaCutoff => Hdrp && Numbers.ContainsKey( "_AlphaCutoff" ) ? Numbers["_AlphaCutoff"]
+		: IsShaderGraph && Numbers.ContainsKey( "_Alpha_Clip_Threshold" ) ? Numbers["_Alpha_Clip_Threshold"]
 		: Urp ? Number( "_Cutoff", UnityUrp.AlphaTestReferenceDefault ) : Number( "_Cutoff", 0.5 );
 	// HDRP Lit remaps its mask channels through _MetallicRemapMin/Max and _SmoothnessRemapMin/Max: the
 	// authored value is min + (max - min) * channel. A remap within float serialisation noise of the
@@ -373,6 +387,20 @@ public sealed class UnityMaterial
 		color.Add( ("g_flModelTintAmount", Quote( F( 1 ) )) );
 		var tint = new[] { 1.0, 1.0, 1.0, 1.0 };
 		if ( Colors.TryGetValue( "_BaseColor", out var baseColor ) || colorProperty == "_Diffuse" && Colors.TryGetValue( "_MainColor", out baseColor ) || Colors.TryGetValue( "_Color", out baseColor ) ) tint = baseColor;
+		if ( IsShaderGraph )
+		{
+			if ( (colorProperty == "_Leaf_Texture" || colorProperty == null) && (Number( "_Leaf_Flat_Color", 0 ) == 1 || Number( "_LeafFlatColourSwitch", 0 ) == 1)
+				&& (Colors.TryGetValue( "_Leaf_Base_Color", out var leafColor ) || Colors.TryGetValue( "_LeafBaseColour", out leafColor ))
+				&& leafColor.Take( 3 ).Any( v => v > 0 ) )
+				tint = new[] { leafColor[0], leafColor[1], leafColor[2], 1.0 };
+			else if ( colorProperty == "_Trunk_Texture" && (Number( "_Trunk_Flat_Color_Switch", 0 ) == 1 || Number( "_TrunkFlatColourSwitch", 0 ) == 1)
+				&& (Colors.TryGetValue( "_Trunk_Base_Color", out var trunkColor ) || Colors.TryGetValue( "_TrunkBaseColour", out trunkColor ))
+				&& trunkColor.Take( 3 ).Any( v => v > 0 ) )
+				tint = new[] { trunkColor[0], trunkColor[1], trunkColor[2], 1.0 };
+			else if ( tint.Take( 3 ).All( v => Math.Abs( v - 1.0 ) < 1e-6 )
+				&& Colors.TryGetValue( "_Tint", out var sgTint ) && sgTint.Take( 3 ).Any( v => v > 0 ) )
+				tint = new[] { sgTint[0], sgTint[1], sgTint[2], sgTint[3] > 0 ? sgTint[3] : 1.0 };
+		}
 		color.Add( ("g_vColorTint", Quote( $"[{C( tint[0] )} {C( tint[1] )} {C( tint[2] )} {C( tint[3] )}]" )) );
 		color.Add( ("TextureColor", Quote( Texture( resolve, ColorProperties ) ?? "materials/default/default_color.tga" )) );
 
@@ -387,7 +415,7 @@ public sealed class UnityMaterial
 		else metalness.Add( ("g_flMetalness", Quote( F( Remap( Number( "_Metallic", 0 ), MetalRemapMin, MetalRemapMax ) ) )) );
 
 		var normal = Section( "Normal" );
-		var normalMap = Texture( resolve, "_BumpMap", "_Normal", "_NormalMap" );
+		var normalMap = Texture( resolve, NormalProperties );
 		if ( normalMap != null )
 		{
 			normal.Add( ("g_flLightRangeForSelfShadowNormals", Quote( F( 0.707 ) )) );
@@ -471,7 +499,7 @@ public sealed class UnityMaterial
 		var color = Colors.GetValueOrDefault( "_BaseColor" ) ?? Colors.GetValueOrDefault( "_Color" ) ?? new[] { 1.0, 1.0, 1.0, 1.0 };
 		var metal = Math.Clamp( Number( "_Metallic", 0 ), 0, 1 );
 		var rough = 1 - Math.Clamp( Number( "_Smoothness", Number( "_Glossiness", 0.5 ) ), 0, 1 );
-		var normal = Texture( resolve, "_BumpMap", "_Normal", "_NormalMap" ) ?? "materials/default/default_normal.tga";
+		var normal = Texture( resolve, NormalProperties ) ?? "materials/default/default_normal.tga";
 		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader \"shaders/glass.shader\"\n" );
 		text.Append( "\n	//---- Blending ----\n	F_ADDITIVE_BLEND 1\n" );
 		// glass.shader takes its CullMode from F_RENDER_BACKFACES (common/features.hlsl); without it a
