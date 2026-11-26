@@ -159,11 +159,17 @@ public static class UnityImport
 		// shader source at all. Resolve graph guids from their .shadergraph.meta sidecars: these
 		// materials are reported, never translated. New paths go through DiskPath for case fidelity.
 		var shaderGraphGuids = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		// Guid -> graph asset path: the census is grouped by graph asset, never by a material name.
+		var shaderGraphAssetPaths = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var graph in archive.Assets.Where( a => a.Path.EndsWith( ".shadergraph", StringComparison.OrdinalIgnoreCase ) ) )
 		{
 			var meta = archive.SourceDirectory != null ? DiskPath( archive.SourceDirectory, "Assets/" + graph.Path + ".meta" ) : graph.Metadata;
 			if ( meta == null || !File.Exists( meta ) ) continue;
-			if ( Regex.IsMatch( ReadText( meta ), @"guid:\s*" + Regex.Escape( graph.Guid ) ) ) shaderGraphGuids.Add( graph.Guid );
+			if ( Regex.IsMatch( ReadText( meta ), @"guid:\s*" + Regex.Escape( graph.Guid ) ) )
+			{
+				shaderGraphGuids.Add( graph.Guid );
+				shaderGraphAssetPaths[graph.Guid] = graph.Path;
+			}
 		}
 		var convertedMaterials = new Dictionary<string, UnityMaterial>( StringComparer.OrdinalIgnoreCase );
 		var materialPaths = MaterialOutputPaths( plan, textureSources );
@@ -181,6 +187,9 @@ public static class UnityImport
 		var urpLitPaths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var allVmatPaths = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var materialShaderGuids = new List<(string Path, string Guid)>();
+		// Graph materials are detected here (the material loop already parses every .mat) and reported
+		// once per graph at the end; they are never translated and never resolved to a placeholder.
+		var shaderGraphMaterials = new List<UnityUrp.ShaderGraphMaterial>();
 		// HDRP Lit features the complex shader cannot express. They are grouped into one line at the end
 		// of the import rather than reported per material, because a real project has dozens.
 		var transmissionMaterials = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
@@ -305,7 +314,19 @@ public static class UnityImport
 							Issue( asset.Path, "missing-texture", $"Missing or unsupported texture {guid}: no Texture asset with that GUID is packed in the source package (source-data gap)." );
 							return null;
 						}
-						if ( planned.Vmat ) { documents.Add( (Output( materialPaths[asset.Guid] + ".vmat" ), material.ToVmat( Resolve )) ); conversions++; }
+						if ( planned.Vmat )
+						{
+							documents.Add( (Output( materialPaths[asset.Guid] + ".vmat" ), material.ToVmat( Resolve )) );
+							conversions++;
+							// A graph's shader guid is not in the URP shader table (Pipeline == Unknown by
+							// design, UnityMaterial.cs:50), so the project-level URP gate below owns this census.
+							// Record only after the .vmat is queued so a skipped material cannot trip
+							// RequireGraphVmatOnDisk and abort the import.
+							if ( !string.IsNullOrEmpty( material.ShaderGuid ) && shaderGraphAssetPaths.TryGetValue( material.ShaderGuid, out var graphPath ) )
+								shaderGraphMaterials.Add( new UnityUrp.ShaderGraphMaterial(
+									Path.GetFileNameWithoutExtension( graphPath ), graphPath, asset.Path,
+									DocumentPath( prefix + materialPaths[asset.Guid] + ".vmat" ) ) );
+						}
 						convertedMaterials[asset.Guid] = material;
 						if ( planned.Tmat ) { documents.Add( (Output( materialPaths[asset.Guid] + ".tmat" ), material.ToTmat( Resolve )) ); conversions++; }
 						warnings.AddRange( material.Warnings.Select( w => $"{asset.Path}: {w}" ) );
@@ -695,6 +716,35 @@ public static class UnityImport
 			{
 				cancel.ThrowIfCancellationRequested();
 				File.WriteAllText( document.File, generatedFiles.ResolveDocument( document.Text ) );
+			}
+
+			// Task 26: report-only URP facts are emitted AFTER the .vmat files exist on disk, so the
+			// census asserts an exact generated path rather than merely a planned filename. The whole
+			// block is behind the existing project-level URP gate; Standard/HDRP keep their old output.
+			if ( urpMaterialPaths.Count > 0 )
+			{
+				bool GeneratedOnDisk( string path )
+				{
+					var relative = path.StartsWith( "imported/", StringComparison.OrdinalIgnoreCase ) ? path["imported/".Length..] : path;
+					return File.Exists( DiskPath( stage, relative + ".iup" ) );
+				}
+				if ( shaderGraphMaterials.Count > 0 )
+				{
+					if ( UnityUrp.RequireGraphVmatOnDisk )
+					{
+						var bad = shaderGraphMaterials
+							.Where( m => !GeneratedOnDisk( m.VmatPath ) || m.VmatPath.EndsWith( UnityPrimitives.PlaceholderMaterial, StringComparison.OrdinalIgnoreCase ) )
+							.Select( m => $"{m.SourcePath} -> {m.VmatPath}" )
+							.Distinct( StringComparer.Ordinal ).OrderBy( s => s, StringComparer.Ordinal ).ToArray();
+						if ( bad.Length > 0 )
+							throw new InvalidDataException( $"Shader Graph material(s) without a generated .vmat on disk: {string.Join( "; ", bad.Take( 5 ) )}" );
+					}
+					information.AddRange( UnityUrp.ShaderGraphReport( shaderGraphMaterials, GeneratedOnDisk ) );
+				}
+				information.Add( UnityUrp.SsrReport );
+				var terrainLayers = selected.Count( a => a.Path.EndsWith( ".terrainlayer", StringComparison.OrdinalIgnoreCase ) && plan.Find( a ).Tmat );
+				if ( terrainLayers > 0 )
+					information.Add( $"URP terrain: {terrainLayers} .terrainlayer material(s) converted to .tmat; Unity Terrain heightmap/control-map data is not converted to Sandbox.Terrain (serialisation UNVERIFIED); reported, not converted." );
 			}
 			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported );
 			if ( unsupported > 0 ) information.Add( $"{unsupported} unsupported files (such as scripts) were excluded." );

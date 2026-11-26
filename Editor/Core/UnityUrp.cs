@@ -258,4 +258,53 @@ public static class UnityUrp
 				break; // one value may have two serialized names; never report it twice
 			}
 	}
+
+	/// <summary>One graph material detected in a URP project and the exact .vmat path the importer writes for it.</summary>
+	public sealed record ShaderGraphMaterial( string Graph, string GraphPath, string SourcePath, string VmatPath );
+
+	/// <summary>
+	/// Developer-tweakable classification labels. A Shader Graph's node code is never translated; when the
+	/// generated .vmat exists it is only a plausible common-property approximation, not a recovered graph.
+	/// </summary>
+	public static string MappedGraphClassification { get; set; } =
+		"plausible complex .vmat mapping (common properties only; graph code reported, not converted)";
+
+	/// <summary>Classification used when no generated .vmat can be verified for a graph.</summary>
+	public static string ReportOnlyGraphClassification { get; set; } = "report-only (no .vmat mapping)";
+
+	/// <summary>Assertion: a detected graph material must resolve to a real generated .vmat, never the primitive placeholder.</summary>
+	public static bool RequireGraphVmatOnDisk { get; set; } = true;
+
+	/// <summary>
+	/// URP Screen Space Reflection overrides have no working s&amp;box counterpart. The only generated
+	/// Sandbox.ScreenSpaceReflections components come from the engine Camera template and are no-op parity,
+	/// never a conversion of a URP Volume override (UnitySceneExport.cs:CameraPostEffects vs UrpEffects).
+	/// </summary>
+	public static string SsrReport =>
+		"URP-only Screen Space Reflections overrides are reported, not converted: Sandbox.ScreenSpaceReflections is obsolete/no-op and its generated components are camera-template parity, not conversions.";
+
+	/// <summary>
+	/// Exactly one line per graph asset path, deduped by material asset path. <paramref name="generatedExists"/>
+	/// checks each exact generated .vmat path on disk; the placeholder count makes a silent fallback visible.
+	/// </summary>
+	public static IReadOnlyList<string> ShaderGraphReport( IEnumerable<ShaderGraphMaterial> materials, Func<string, bool> generatedExists )
+	{
+		var lines = new List<string>();
+		foreach ( var group in materials
+			.Where( m => m != null && !string.IsNullOrEmpty( m.Graph ) && !string.IsNullOrEmpty( m.GraphPath ) && !string.IsNullOrEmpty( m.SourcePath ) )
+			.GroupBy( m => m.GraphPath, StringComparer.OrdinalIgnoreCase )
+			.OrderBy( g => g.First().Graph, StringComparer.OrdinalIgnoreCase ) )
+		{
+			var unique = group.DistinctBy( m => m.SourcePath, StringComparer.OrdinalIgnoreCase )
+				.OrderBy( m => m.SourcePath, StringComparer.OrdinalIgnoreCase ).ToArray();
+			if ( unique.Length == 0 ) continue;
+			var verified = unique.Count( m => generatedExists( m.VmatPath ) );
+			var placeholders = unique.Count( m => m.VmatPath.EndsWith( UnityPrimitives.PlaceholderMaterial, StringComparison.OrdinalIgnoreCase ) );
+			var classification = verified > 0 ? MappedGraphClassification : ReportOnlyGraphClassification;
+			lines.Add( $"URP Shader Graph census: {unique[0].Graph} ({group.Key}) - {unique.Length} material(s); {classification}; " +
+				$"{verified}/{unique.Length} generated .vmat path(s) verified on disk; primary_white fallbacks {placeholders}; " +
+				$"example generated path {unique[0].VmatPath}." );
+		}
+		return lines;
+	}
 }

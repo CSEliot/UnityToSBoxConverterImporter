@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? NO! DONE? NO! WORKER: sa-3-20613bcd OTHER: Plan+premise phase dispatched 08:46 (deleg_2806f5c3); QUESTION-ONLY round 1, no Core edits yet
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? YES! WORKER: sa-0-b80f5da2 OTHER: Closed after cleanup fixes (moved shaderGraphMaterials.Add after ToVmat so skipped materials do not abort RequireGraphVmatOnDisk; fixed UnityUrp.cs indentation). Verification in 03-verification.md plus clean post-fix harness build (0W/0E).
