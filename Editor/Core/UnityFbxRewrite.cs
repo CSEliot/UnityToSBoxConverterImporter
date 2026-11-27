@@ -162,6 +162,14 @@ internal static class UnityFbxRewrite
 
 	static string Text( byte[] property ) => property.Length >= 5 && property[0] == (byte)'S' ? Encoding.UTF8.GetString( property, 5, property.Length - 5 ) : null;
 	static long Integer( byte[] property ) => property.Length == 9 && property[0] == (byte)'L' ? BitConverter.ToInt64( property, 1 ) : 0;
+	static byte[] LongProperty( long value )
+	{
+		var property = new byte[9];
+		property[0] = (byte)'L';
+		BitConverter.GetBytes( value ).CopyTo( property, 1 );
+		return property;
+	}
+
 	static byte[] StringProperty( string text )
 	{
 		var bytes = Encoding.UTF8.GetBytes( text );
@@ -237,6 +245,73 @@ internal static class UnityFbxRewrite
 			}
 		}
 		if ( renamedBones.Count > 0 ) changes.Add( $"{renamedBones.Count} bones sharing a name made distinct ({string.Join( ", ", renamedBones )})" );
+	}
+
+	/// <summary>
+	/// Gives named LOD meshes their own FBX material slot. ModelDoc has no per-mesh material group
+	/// (engine/Definitions/modeldoc/ModelDocApp.def exposes only a model-global DefaultMaterialGroup),
+	/// so the only in-schema route is to DECLARE a second slot on the furthest LOD node and add a second
+	/// remap in the one global table. The slot names supplied here are SYNTHETIC identifiers; the mesh
+	/// names and original slot are SOURCE-RECOVERED from the FBX. Returns null for a non-binary FBX or
+	/// when nothing could be cloned; throws InvalidDataException when a target is ambiguous, never guesses.
+	/// </summary>
+	internal static byte[] RewriteLodMaterials( string source, IReadOnlyDictionary<string, string> meshSlots, out List<string> changes )
+	{
+		changes = new List<string>();
+		if ( meshSlots.Count == 0 ) return null;
+		var data = File.ReadAllBytes( source );
+		if ( data.Length < 27 + 13 || Encoding.ASCII.GetString( data, 0, Magic.Length ) != Magic ) return null;
+		var version = BitConverter.ToUInt32( data, 23 );
+		var wide = version >= 7500;
+		var pos = 27;
+		var roots = new List<Node>();
+		while ( ReadNode( data, ref pos, wide ) is Node node ) roots.Add( node );
+		if ( pos + 16 > data.Length ) throw new InvalidDataException( "FBX footer is missing." );
+		var footerId = data[pos..(pos + 16)];
+		var objects = roots.FirstOrDefault( n => n.Name == "Objects" );
+		var connections = roots.FirstOrDefault( n => n.Name == "Connections" );
+		if ( objects == null || connections == null ) throw new InvalidDataException( "FBX has no Objects/Connections node." );
+		static bool IsObject( Node n ) => n.Properties.Count >= 3 && n.Properties[0][0] == (byte)'L' && Text( n.Properties[1] ) != null && Text( n.Properties[2] ) != null;
+		var materials = objects.Children.Where( n => n.Name == "Material" && IsObject( n ) ).GroupBy( n => Integer( n.Properties[0] ) ).ToDictionary( g => g.Key, g => g.First() );
+		var meshes = objects.Children.Where( n => n.Name == "Model" && IsObject( n ) && Text( n.Properties[2] ) == "Mesh" )
+			.GroupBy( n => Integer( n.Properties[0] ) ).ToDictionary( g => g.Key, g => g.First() );
+		var taken = objects.Children.Where( IsObject ).Select( n => Integer( n.Properties[0] ) ).ToHashSet();
+		var links = connections.Children.Where( c => c.Name == "C" && c.Properties.Count >= 3 ).ToArray();
+		foreach ( var (mesh, synthetic) in meshSlots )
+		{
+			var owners = meshes.Values.Where( m => ObjectName( Text( m.Properties[1] ) ).Display.Equals( mesh, StringComparison.OrdinalIgnoreCase ) ).ToArray();
+			if ( owners.Length != 1 ) throw new InvalidDataException( $"mesh '{mesh}' is not one unambiguous FBX Model node." );
+			var meshId = Integer( owners[0].Properties[0] );
+			// FBX OO links are (child, parent): Properties[1] = Material, Properties[2] = Model (see Rename).
+			var connected = links.Where( c => Text( c.Properties[0] ) == "OO" && Integer( c.Properties[2] ) == meshId && materials.ContainsKey( Integer( c.Properties[1] ) ) )
+				.Select( c => Integer( c.Properties[1] ) ).Distinct().ToArray();
+			if ( connected.Length != 1 ) throw new InvalidDataException( $"mesh '{mesh}' does not have exactly one FBX material slot." );
+			var materialId = connected[0];
+			var original = materials[materialId];
+			var originalName = ObjectName( Text( original.Properties[1] ) );
+			var fresh = materialId + 0x1000000L;
+			while ( taken.Contains( fresh ) ) fresh++;
+			var clone = new Node { Name = "Material", Terminated = original.Terminated };
+			clone.Properties.AddRange( original.Properties.Select( p => (byte[])p.Clone() ) );
+			clone.Properties[0] = LongProperty( fresh );
+			clone.Properties[1] = StringProperty( synthetic + "\0\u0001" + originalName.Class );
+			objects.Children.Add( clone );
+			taken.Add( fresh );
+			// Retarget the SINGLE existing OO link in place: LOD0/LOD1 keep the original material ID.
+			var template = links.First( c => Text( c.Properties[0] ) == "OO" && Integer( c.Properties[2] ) == meshId && Integer( c.Properties[1] ) == materialId );
+			template.Properties[1] = LongProperty( fresh );
+			// Material-as-CHILD links are the model links; copy only links with the material as PARENT
+			// (texture/document connections), pointing the copy's parent at the cloned material.
+			foreach ( var link in links.Where( c => Integer( c.Properties[2] ) == materialId ) )
+			{
+				var extra = new Node { Name = "C", Terminated = link.Terminated };
+				extra.Properties.AddRange( link.Properties.Select( p => (byte[])p.Clone() ) );
+				extra.Properties[2] = LongProperty( fresh );
+				connections.Children.Add( extra );
+			}
+			changes.Add( $"SYNTHETIC slot '{synthetic}' cloned from recovered slot '{originalName.Display}' on mesh '{mesh}'" );
+		}
+		return changes.Count > 0 ? Serialize( data[..27], roots, wide, version, footerId ) : null;
 	}
 
 	static int Size( Node node, bool wide )

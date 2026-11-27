@@ -90,6 +90,19 @@ public sealed class UnityModel
 	public HashSet<string> UnresolvedPrefabSlots { get; } = new( StringComparer.OrdinalIgnoreCase );
 	/// <summary>Per-mesh slot assignments, so meshes sharing one FBX material can keep different materials.</summary>
 	public Dictionary<string, Dictionary<string, string>> MeshSlotMaterials { get; } = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>
+	/// A Unity !u!205 LODGroup renderer reading that could not be resolved without guessing:
+	/// prefab path, mesh (when identified), guid (when identified) and the reason.
+	/// </summary>
+	public sealed record LodCardIssue( string Prefab, string Mesh, string Guid, string Reason );
+	/// <summary>
+	/// mesh name -> the material guid Unity assigns to the FURTHEST LODGroup renderer drawing that mesh.
+	/// SOURCE-RECOVERED from !u!205 m_LODs; recorded only when it differs from LOD0's material.
+	/// Empty for prefabs without a LODGroup or without a furthest-material difference.
+	/// </summary>
+	public Dictionary<string, string> LodMaterialGuids { get; } = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>Unresolved/ambiguous LODGroup renderer readings; reported verbatim, never guessed.</summary>
+	public List<LodCardIssue> LodMaterialIssues { get; } = new();
 	/// <summary>Meshes the Unity prefab gave a MeshCollider; only these get generated physics shapes.</summary>
 	public HashSet<string> CollisionMeshes { get; } = new( StringComparer.OrdinalIgnoreCase );
 	/// <summary>Collision meshes whose Unity MeshCollider is convex: one hull for the whole mesh.</summary>

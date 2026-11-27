@@ -27,6 +27,52 @@ internal static class UnityPrefabBindings
 	static long IdOf( string reference ) => long.TryParse( Regex.Match( reference, @"\bfileID:\s*(-?[0-9]+)" ).Groups[1].Value, out var id ) ? id : 0;
 	static string Field( string text, string name ) => Regex.Match( text, @"(?m)^\s*" + Regex.Escape( name ) + @":\s*\{([^}\r\n]*)\}" ).Groups[1].Value;
 
+	/// <summary>Unity folds long YAML references onto the next line; read both forms before using a fileID/guid.</summary>
+	static string Reference( string body, string name )
+	{
+		var match = Regex.Match( body, @"(?m)^\s*" + Regex.Escape( name ) + @":[ \t]*(?<value>[^\r\n]*)" );
+		if ( !match.Success ) return "";
+		var value = match.Groups["value"].Value.Trim();
+		if ( value.Length == 0 && match.Index + match.Length < body.Length )
+		{
+			var folded = Regex.Match( body[(match.Index + match.Length)..], @"^\s*\r?\n[ \t]*(?<value>\S[^\r\n]*)" );
+			if ( folded.Success ) value = folded.Groups["value"].Value.Trim();
+		}
+		return value;
+	}
+
+	/// <summary>
+	/// Capture a YAML block by INDENTATION DEPTH, not by a field-name lookahead: the latter stops at the
+	/// first nested m_* child and silently drops the rest of a block. Returns trimmed lines.
+	/// </summary>
+	static string[] BlockLines( string body, string field )
+	{
+		var lines = body.Replace( "\r\n", "\n" ).Split( '\n' );
+		var start = -1;
+		var indent = 0;
+		for ( var i = 0; i < lines.Length; i++ )
+		{
+			var trimmed = lines[i].TrimStart( ' ', '\t' );
+			if ( !trimmed.StartsWith( field + ":", StringComparison.Ordinal ) ) continue;
+			start = i + 1;
+			indent = lines[i].Length - trimmed.Length;
+			break;
+		}
+		if ( start < 0 ) return Array.Empty<string>();
+		var captured = new List<string>();
+		for ( var i = start; i < lines.Length; i++ )
+		{
+			var trimmed = lines[i].TrimStart( ' ', '	' );
+			// Unity writes sequence items ("- ...") at the SAME indent as their key; they belong
+			// to the block even though a plain same-indent field would end it.
+			if ( trimmed.Length == 0 ) continue;
+			var depth = lines[i].Length - trimmed.Length;
+			if ( depth < indent || ( depth == indent && !trimmed.StartsWith( "-", StringComparison.Ordinal ) ) ) break;
+			captured.Add( trimmed );
+		}
+		return captured.ToArray();
+	}
+
 	/// <summary>
 	/// Identifies which FBX mesh a prefab's mesh reference points at. Modern Unity hashes the
 	/// mesh's hierarchy path; pre-2018 Unity uses recycle IDs listed in the model's own metadata.
@@ -153,11 +199,85 @@ internal static class UnityPrefabBindings
 				return true;
 			}
 			var filters = new Dictionary<long, List<string>>();
+			var rendererBlocks = blocks.Where( b => b.Type == "23" ).ToDictionary( b => b.Id, b => b );
+			// Task 36, SOURCE-RECOVERED: Unity's !u!205 LODGroup says which material the furthest LOD
+			// actually uses. This is separate from Assign(): that path deliberately discards every
+			// renderer that is not on an LOD0 mesh, so its slot tables cannot describe a card slot.
+			void ReadLodGroups()
+			{
+				foreach ( var group in blocks.Where( b => b.Type == "205" ) )
+				{
+					var entries = new List<List<long>>();
+					List<long> current = null;
+					var lodLines = BlockLines( group.Body, "m_LODs" );
+					for ( var i = 0; i < lodLines.Length; i++ )
+					{
+						var line = lodLines[i];
+						if ( line.StartsWith( "- screenRelativeHeight:", StringComparison.Ordinal ) )
+						{
+							current = new List<long>();
+							entries.Add( current );
+							continue;
+						}
+						if ( current == null || !line.StartsWith( "- renderer:", StringComparison.Ordinal ) ) continue;
+						// Unity folds long YAML references across two lines; join before reading the fileID.
+						if ( IdOf( line ) == 0 && i + 1 < lodLines.Length && lodLines[i + 1].StartsWith( "fileID:", StringComparison.Ordinal ) ) line += " " + lodLines[++i];
+						var id = IdOf( line["- renderer:".Length..] );
+						if ( id != 0 ) current.Add( id );
+					}
+					// Entry order is Unity's own LOD order: last = furthest (smallest screenRelativeHeight).
+					if ( entries.Count < 2 ) continue;
+					(string Model, string Mesh, string Material, long Renderer) Resolve( List<long> renderers )
+					{
+						string model = null, mesh = null, material = null;
+						long renderer = 0;
+						foreach ( var id in renderers )
+						{
+							if ( !rendererBlocks.TryGetValue( id, out var rendererBlock ) ) return (null, null, null, id);
+							var gameObject = IdOf( Reference( rendererBlock.Body, "m_GameObject" ) );
+							if ( !filters.TryGetValue( gameObject, out var meshRefs ) || meshRefs.Count != 1 ) return (null, null, null, id);
+							if ( !models.TryGetValue( GuidOf( meshRefs[0] ), out var asset ) ) return (null, null, null, id);
+							if ( Binding( asset, IdOf( meshRefs[0] ) ) is not { } binding ) return (null, null, null, id);
+							var assigned = GuidOf( string.Join( " ", BlockLines( rendererBlock.Body, "m_Materials" ) ) );
+							if ( assigned.Length == 0 || !materialIds.Contains( assigned ) ) return (null, null, assigned, id);
+							if ( material != null && ( !material.Equals( assigned, StringComparison.OrdinalIgnoreCase ) ||
+								!mesh.Equals( binding.Mesh, StringComparison.OrdinalIgnoreCase ) ) ) return (assigned, null, assigned, id);
+							model = asset.Guid; mesh = binding.Mesh; material = assigned; renderer = id;
+						}
+						return (model, mesh, material, renderer);
+					}
+					var first = Resolve( entries[0] );
+					var last = Resolve( entries[^1] );
+					if ( first.Model == null || first.Mesh == null || first.Material == null ||
+						last.Model == null || last.Mesh == null || last.Material == null )
+					{
+						var owner = first.Model ?? last.Model;
+						if ( owner == null ) continue; // no model to attach the report to; no guess is made
+						var mesh = first.Mesh ?? last.Mesh ?? "";
+						var guid = last.Material ?? first.Material ?? "";
+						var issue = new UnityModel.LodCardIssue( prefab.Path, mesh, guid,
+							"LODGroup renderer/mesh/material could not be resolved unambiguously; no card slot was guessed." );
+						if ( !models[owner].ModelInfo.LodMaterialIssues.Contains( issue ) ) models[owner].ModelInfo.LodMaterialIssues.Add( issue );
+						continue;
+					}
+					if ( first.Material.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
+					var target = models[last.Model].ModelInfo;
+				if ( target.LodMaterialGuids.TryGetValue( last.Mesh, out var previous ) )
+				{
+					if ( previous.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
+					var conflict = new UnityModel.LodCardIssue( prefab.Path, last.Mesh, last.Material,
+						$"Conflicting furthest-LOD material guid '{previous}' was already recorded; no value was overwritten." );
+					if ( !target.LodMaterialIssues.Contains( conflict ) ) target.LodMaterialIssues.Add( conflict );
+					continue;
+				}
+				target.LodMaterialGuids[last.Mesh] = last.Material;
+				}
+			}
 			var colliderObjects = new HashSet<long>();
 			var convexObjects = new HashSet<long>();
 			foreach ( var block in blocks )
 			{
-				var mesh = Field( block.Body, "m_Mesh" );
+				var mesh = Reference( block.Body, "m_Mesh" );
 				var guid = GuidOf( mesh );
 				if ( block.Type == "64" )
 				{
@@ -204,6 +324,8 @@ internal static class UnityPrefabBindings
 					if ( models.ContainsKey( source ) ) visible.Add( source );
 				}
 			}
+			// Needs the MeshFilter table built above; the LODGroup block can precede its renderers.
+			ReadLodGroups();
 			foreach ( Match modification in Regex.Matches( text, @"(?ms)^\s*- target:\s*\{(?<target>[^}]+)\}\s*\r?\n(?<body>.*?)(?=^\s*- target:|^--- !u!|\z)" ) )
 			{
 				var target = modification.Groups["target"].Value;
