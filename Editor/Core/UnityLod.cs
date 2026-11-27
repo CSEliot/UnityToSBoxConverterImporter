@@ -19,10 +19,20 @@ public static class UnityLod
 	public static double FirstSwitchDistance { get; set; } = 0.0;
 
 	/// <summary>
-	/// NEW MAPPING: metres added per LOD level. 50 is the engine's own default in
-	/// CModelDoc::AddRenderMeshFile (engine/Definitions/modeldoc/ModelDocApp.def, SetSwitchThreshold( nLod * 50.0f )).
+	/// NEW MAPPING: metres added per LOD level (converted to s&box world units below).
+	/// 50 is the engine's own default in CModelDoc::AddRenderMeshFile
+	/// (engine/Definitions/modeldoc/ModelDocApp.def, SetSwitchThreshold( nLod * 50.0f )).
 	/// </summary>
 	public static double SwitchDistanceStep { get; set; } = 50.0;
+
+	/// <summary>
+	/// UNIT CONVERSION, not a look choice: s&box world units are inches (1 unit = 1 inch) while
+	/// Unity LODGroup m_Size and the screen-coverage distance derived from it are in METRES.
+	/// Emitting the metre value straight into switch_threshold made every LOD switch 39.37x too
+	/// close, which is the reported "LODs are too close together / popping without walking far"
+	/// symptom. Both the LODGroup-derived and the legacy step distances are converted here.
+	/// </summary>
+	public static double WorldUnitsPerMetre { get; set; } = 39.3701;
 
 	/// <summary>
 	/// NEW MAPPING: vertical camera field of view in degrees used to turn Unity's
@@ -48,8 +58,8 @@ public static class UnityLod
 	/// <summary>The mesh stem before a numeric LOD suffix, shared by every level of one logical object.</summary>
 	public static string Base( string mesh ) => BasePattern.Replace( mesh ?? "", "" );
 
-	/// <summary>The switch_threshold serialized into the LODGroup for a level.</summary>
-	public static double SwitchDistance( int level ) => FirstSwitchDistance + level * SwitchDistanceStep;
+	/// <summary>The switch_threshold serialized into the LODGroup for a level, in world units.</summary>
+	public static double SwitchDistance( int level ) => (FirstSwitchDistance + level * SwitchDistanceStep) * WorldUnitsPerMetre;
 
 	/// <summary>
 	/// NEW MAPPING: switch distance from Unity's LODGroup screenRelativeHeight and m_Size.
@@ -58,6 +68,7 @@ public static class UnityLod
 	/// inflated every distance by the pixel height. The global multiplier is applied afterwards.
 	/// Coverage and size ARE recovered Unity data; FOV and multiplier are developer defaults, so the
 	/// distance is a labelled NEW MAPPING, not a faithful recovery of Unity's switching behaviour.
+	/// The result is in METRES and is converted to s&box world units via WorldUnitsPerMetre.
 	/// Level 0 always switches at 0.
 	/// Returns null when no LODGroup data exists, so callers keep the 0/50-step behaviour.
 	/// </summary>
@@ -70,7 +81,7 @@ public static class UnityLod
 			 FieldOfViewDegrees <= 0 || FieldOfViewDegrees >= 180 ||
 			 !double.IsFinite( ScreenCoverageMultiplier ) || ScreenCoverageMultiplier <= 0 ) return null;
 		var radians = FieldOfViewDegrees * Math.PI / 180.0;
-		var distance = size / (2.0 * coverage * Math.Tan( radians / 2.0 )) * ScreenCoverageMultiplier;
+		var distance = size / (2.0 * coverage * Math.Tan( radians / 2.0 )) * ScreenCoverageMultiplier * WorldUnitsPerMetre;
 		return double.IsFinite( distance ) && distance > 0 ? distance : null;
 	}
 }
