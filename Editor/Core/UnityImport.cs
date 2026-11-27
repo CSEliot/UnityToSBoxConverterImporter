@@ -40,7 +40,7 @@ public static class UnityImport
 	{
 		UnityAssetKind.Material or UnityAssetKind.Texture => options.Materials,
 		UnityAssetKind.Model or UnityAssetKind.ModelSupport or UnityAssetKind.Prefab => options.Models,
-		UnityAssetKind.Scene => options.Models && options.Scenes,
+		UnityAssetKind.Scene or UnityAssetKind.Terrain => options.Models && options.Scenes,
 		_ => false
 	};
 
@@ -640,10 +640,36 @@ public static class UnityImport
 				return primitiveModels[shapeName] = DocumentPath( prefix + relative );
 			}
 
+			var convertedTerrains = new Dictionary<string, UnityTerrain.ConvertedTerrain>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var asset in plan.Assets.Where( a => a.Terrain ).Select( a => a.Asset ) )
+			{
+				cancel.ThrowIfCancellationRequested();
+				currentAsset = asset.Path;
+				try
+				{
+					var td = UnityTerrain.Read( asset.Source );
+					var layerTmats = td.LayerGuids.Select( g =>
+						materialPaths.TryGetValue( g, out var mp ) && outputs.Contains( mp + ".tmat" )
+							? DocumentPath( prefix + mp + ".tmat" )
+							: "materials/default/default_terrain.tmat" ).ToArray();
+					var built = UnityTerrain.BuildStorage( td, layerTmats );
+					var terrainRel = GeneratedPath( Path.ChangeExtension( asset.Path, ".terrain" ) );
+					documents.Add( (Output( terrainRel ), built.Json) );
+					File.WriteAllBytes( Output( terrainRel + "_d" ), built.BlobBytes );
+					conversions++;
+					convertedTerrains[asset.Guid] = new UnityTerrain.ConvertedTerrain(
+						DocumentPath( prefix + terrainRel ), built.TerrainSize, built.TerrainHeight, td.UnitySizeX, td.UnitySizeZ );
+					information.Add( $"{asset.Path}: converted TerrainData ({td.Resolution}x{td.Resolution} -> {built.Resolution}x{built.Resolution}, " +
+						$"{td.UnitySizeX:0.#}m x {td.UnitySizeZ:0.#}m x {td.UnitySizeY:0.#}m, {td.LayerGuids.Length} layer(s); " +
+						$"NEW MAPPING SInt16->ushort offset={UnityTerrain.HeightSampleOffset} scale={UnityTerrain.HeightSampleScale})." );
+				}
+				catch ( InvalidDataException ex ) { Issue( asset.Path, "conversion-skipped", $"Terrain conversion skipped. {ex.Message}" ); }
+			}
+
 			context = new UnityPrefabExport.Context( byGuid, ( model, mesh ) => generatedModels.GetValueOrDefault( (model.Guid, mesh) ),
 				guid => prefabPaths.TryGetValue( guid, out var path ) ? DocumentPath( prefix + path ) : null, convertedPrefabs,
 				guid => materialPaths.TryGetValue( guid, out var path ) && outputs.Contains( path + ".vmat" ) ? DocumentPath( prefix + path + ".vmat" ) : null )
-			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor };
+			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor, TerrainFor = guid => convertedTerrains.GetValueOrDefault( guid ) };
 			foreach ( var asset in UnityPrefabExport.Order( plan.Assets.Where( a => a.Prefab ).Select( a => a.Asset ) ) )
 			{
 				cancel.ThrowIfCancellationRequested();
@@ -766,7 +792,9 @@ public static class UnityImport
 				information.Add( UnityUrp.SsrReport );
 				var terrainLayers = selected.Count( a => a.Path.EndsWith( ".terrainlayer", StringComparison.OrdinalIgnoreCase ) && plan.Find( a ).Tmat );
 				if ( terrainLayers > 0 )
-					information.Add( $"URP terrain: {terrainLayers} .terrainlayer material(s) converted to .tmat; Unity Terrain heightmap/control-map data is not converted to Sandbox.Terrain (serialisation UNVERIFIED); reported, not converted." );
+					information.Add( convertedTerrains.Count > 0
+						? $"URP terrain: {convertedTerrains.Count} TerrainData asset(s) and {terrainLayers} .terrainlayer material(s) converted to TerrainStorage (.terrain + .terrain_d) and .tmat."
+						: $"URP terrain: {terrainLayers} .terrainlayer material(s) converted to .tmat; Unity Terrain heightmap/control-map data is not converted to Sandbox.Terrain (serialisation UNVERIFIED); reported, not converted." );
 			}
 			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported );
 			if ( unsupported > 0 ) information.Add( $"{unsupported} unsupported files (such as scripts) were excluded." );

@@ -13,9 +13,12 @@ public sealed record PlannedAsset( UnityAsset Asset, bool Explicit, ImportDepend
 	public bool Prefab { get; init; }
 	/// <summary>Unity scene converted to an s&amp;box scene placing the generated prefabs.</summary>
 	public bool Scene { get; init; }
+	/// <summary>Unity binary TerrainData converted to an s&amp;box TerrainStorage resource.</summary>
+	public bool Terrain { get; init; }
 	public string OutputLabel => Asset.Kind switch
 	{
 		UnityAssetKind.Scene => Scene ? "Scene → SCENE" : "Scene source",
+		UnityAssetKind.Terrain => Terrain ? "Terrain → TERRAIN" : "Terrain source",
 		UnityAssetKind.Model => Asset.ModelInfo.CollisionOnly ? "Collision source (FBX)" : Vmdl ? Asset.ModelInfo.Skinned ? "Skinned model → VMDL" : "Model → VMDL" : "Model source",
 		UnityAssetKind.Prefab => Prefab ? "Prefab → PREFAB" : "Prefab source",
 		UnityAssetKind.Material => Vmat && Tmat ? "Material → VMAT + TMAT" : Vmat ? "Material → VMAT" : Tmat ? "Terrain material → TMAT" : "Material source",
@@ -151,7 +154,15 @@ public sealed class ImportCatalog
 					if ( dependency.Kind == UnityAssetKind.Model && !dependency.ModelInfo.CollisionOnly ) Link( asset, dependency, "Scene mesh" );
 					if ( dependency.Kind == UnityAssetKind.Prefab ) Link( asset, dependency, "Scene prefab instance" );
 					if ( dependency.Kind == UnityAssetKind.Material && !guid.Equals( skybox, StringComparison.OrdinalIgnoreCase ) ) Link( asset, dependency, "Scene material override" );
+					if ( dependency.Kind == UnityAssetKind.Terrain ) Link( asset, dependency, "Scene terrain data" );
 				}
+		}
+		foreach ( var asset in archive.Assets.Where( a => a.Kind == UnityAssetKind.Terrain ) )
+		{
+			cancel.ThrowIfCancellationRequested();
+			foreach ( var guid in UnityTerrain.ReadLayerGuids( asset.Source ) )
+				if ( byGuid.TryGetValue( guid, out var layer ) && layer.Kind == UnityAssetKind.Material )
+					Link( asset, layer, "Terrain layer" );
 		}
 		return catalog;
 	}
@@ -183,9 +194,9 @@ public sealed class ImportCatalog
 				a.Kind == UnityAssetKind.Material && options.Vmat && (!options.Automatic || !terrain || modelUse),
 				a.Kind == UnityAssetKind.Material && (options.Tmat || options.Automatic && terrain),
 				a.Kind == UnityAssetKind.Model && options.Vmdl && !a.ModelInfo.CollisionOnly )
-			{ Prefab = a.Kind == UnityAssetKind.Prefab && options.Vmdl, Scene = a.Kind == UnityAssetKind.Scene && options.Vmdl && options.Scenes };
+			{ Prefab = a.Kind == UnityAssetKind.Prefab && options.Vmdl, Scene = a.Kind == UnityAssetKind.Scene && options.Vmdl && options.Scenes, Terrain = a.Kind == UnityAssetKind.Terrain && options.Vmdl && options.Scenes };
 		} ).ToArray();
-		return new( archive, options, entries, entries.Where( a => a.Vmat || a.Tmat || (a.Vmdl || a.Prefab || a.Scene) && options.Materials )
+		return new( archive, options, entries, entries.Where( a => a.Vmat || a.Tmat || (a.Vmdl || a.Prefab || a.Scene || a.Terrain) && options.Materials )
 			.Where( a => issues.ContainsKey( a.Asset ) ).SelectMany( a => issues[a.Asset] ).Distinct().ToArray() );
 	}
 }

@@ -591,6 +591,7 @@ internal static class UnitySceneExport
 		foreach ( var block in c.Blocks )
 		{
 			if ( block.Stripped || block.Type is "1" or "4" or "224" or "1001" or "29" or "104" or "157" or "196" or "1660057539" || Convertible( block.Type ) ) continue;
+			if ( block.Type is "218" or "154" && c.Context.TerrainFor?.Invoke( GuidOf( Field( block.Body, "m_TerrainData" ) ) ) != null ) continue;
 			// HDRP light and camera components are read by the light and camera conversion, Volume and
 			// StaticLightingSky by the environment step, and planar probes and decal projectors by the HDRP
 			// report, which name them in their own lines; counting them here would report them twice as
@@ -870,6 +871,7 @@ internal static class UnitySceneExport
 		["Sandbox.Fog"] = 1,
 		["Sandbox.PointLight"] = 1,
 		["Sandbox.SpotLight"] = 1,
+		["Sandbox.Terrain"] = 1,
 		["Sandbox.Tonemapping"] = 3,
 	};
 

@@ -313,7 +313,7 @@ public sealed class UnityMaterial
 			var line = text.Split( '\n' ).FirstOrDefault( l => l.TrimStart().StartsWith( source + ":", StringComparison.Ordinal ) );
 			if ( line != null && References( line ).FirstOrDefault() is string guid ) result.Textures[target] = guid;
 		}
-		foreach ( var (source, target) in new[] { ("m_Metallic", "_Metallic"), ("m_Smoothness", "_Smoothness") } )
+		foreach ( var (source, target) in new[] { ("m_Metallic", "_Metallic"), ("m_Smoothness", "_Smoothness"), ("m_NormalScale", "_BumpScale") } )
 		{
 			var match = Regex.Match( text, @"(?m)^\s*" + source + @":\s*([-+0-9.eE]+)" );
 			if ( match.Success && double.TryParse( match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value ) ) result.Numbers[target] = value;
@@ -534,7 +534,14 @@ public sealed class UnityMaterial
 			["NormalImage"] = "materials/default/default_normal.tga",
 			["RoughnessImage"] = "materials/default/default_rough.tga",
 			["AOImage"] = "materials/default/default_ao.tga",
-			["HeightImage"] = "materials/default/default_height.tga"
+			["HeightImage"] = "materials/default/default_ao.tga",
+			["UVScale"] = 1.0,
+			["Metalness"] = Math.Clamp( Number( "_Metallic", 0 ), 0, 1 ),
+			["NormalStrength"] = Math.Clamp( Number( "_BumpScale", 1 ), 0.1, 10 ),
+			["HeightBlendStrength"] = 1.0,
+			["DisplacementScale"] = 0.0,
+			["NoTiling"] = false,
+			["__references"] = Array.Empty<object>()
 		};
 		void Set( string key, params string[] names )
 		{

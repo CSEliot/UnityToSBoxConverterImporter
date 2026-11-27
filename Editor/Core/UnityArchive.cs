@@ -10,7 +10,7 @@ using System.Threading;
 
 namespace ImportUnityPackage;
 
-public enum UnityAssetKind { Unsupported, Material, Texture, Model, ModelSupport, Prefab, Scene }
+public enum UnityAssetKind { Unsupported, Material, Texture, Model, ModelSupport, Prefab, Scene, Terrain }
 
 public sealed class UnityAsset
 {
@@ -99,6 +99,8 @@ public sealed class UnityArchive : IDisposable
 				var path = SafePath( (File.ReadLines( pathname, Encoding.UTF8 ).FirstOrDefault() ?? "").TrimEnd( '\0' ) );
 				if ( !paths.Add( path ) ) throw new InvalidDataException( $"Duplicate asset path: {path}" );
 				var kind = Classify( path );
+				if ( kind == UnityAssetKind.Unsupported && path.EndsWith( ".asset", StringComparison.OrdinalIgnoreCase ) && UnityTerrain.IsTerrainDataAsset( source ) )
+					kind = UnityAssetKind.Terrain;
 				package.Assets.Add( new UnityAsset { Guid = guid, Path = path, Source = source,
 					Metadata = record.GetValueOrDefault( "asset.meta" ), Kind = kind,
 					Selected = kind != UnityAssetKind.Unsupported } );
@@ -154,6 +156,8 @@ public sealed class UnityArchive : IDisposable
 			if ( !guids.Add( guid ) ) { package.Warnings.Add( $"Skipped {relative}: duplicate guid {guid}." ); continue; }
 			if ( !paths.Add( path ) ) { package.Warnings.Add( $"Skipped {relative}: duplicate asset path." ); continue; }
 			var kind = Classify( path );
+			if ( kind == UnityAssetKind.Unsupported && path.EndsWith( ".asset", StringComparison.OrdinalIgnoreCase ) && UnityTerrain.IsTerrainDataAsset( source ) )
+				kind = UnityAssetKind.Terrain;
 			package.Assets.Add( new UnityAsset { Guid = guid, Path = path, Source = source, Metadata = metadata,
 				Kind = kind, Selected = kind != UnityAssetKind.Unsupported } );
 			count++;

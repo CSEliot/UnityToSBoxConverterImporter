@@ -744,6 +744,8 @@ internal static class UnityPrefabExport
 		/// <summary>The generated model of one of Unity's built-in primitive shapes, by shape name (see
 		/// <see cref="UnityPrimitives"/>); null when the run generated none.</summary>
 		public Func<string, string> PrimitiveModelFor { get; init; }
+		/// <summary>Converted s&amp;box TerrainStorage info by Unity TerrainData asset GUID; null when unconverted.</summary>
+		internal Func<string, UnityTerrain.ConvertedTerrain> TerrainFor { get; init; }
 	}
 
 	/// <summary>+1/-1 per Unity axis: the mirror a subtree still owes. Identity when no component is negative.</summary>
@@ -919,7 +921,7 @@ internal static class UnityPrefabExport
 			Blocks = UnityPrefabExport.Blocks( text );
 			ById = Blocks.GroupBy( b => b.Id ).ToDictionary( g => g.Key, g => g.First() );
 			Transforms = Blocks.Where( b => b.Type is "4" or "224" && !b.Stripped ).GroupBy( b => IdOf( Field( b.Body, "m_GameObject" ) ) ).ToDictionary( g => g.Key, g => g.First() );
-			Components = Blocks.Where( b => !b.Stripped && b.Type is "33" or "23" or "64" or "65" or "135" or "136" or "137" or "95" or "20" or "81" or "108" or "215" )
+			Components = Blocks.Where( b => !b.Stripped && b.Type is "33" or "23" or "64" or "65" or "135" or "136" or "137" or "95" or "20" or "81" or "108" or "215" or "218" or "154" )
 				.GroupBy( b => IdOf( Field( b.Body, "m_GameObject" ) ) ).ToDictionary( g => g.Key, g => g.ToArray() );
 			HdLights = HdComponents( HdrpComponentKind.Light );
 			HdCameras = HdComponents( HdrpComponentKind.Camera );
@@ -1568,6 +1570,37 @@ internal static class UnityPrefabExport
 				var light = UnitySceneExport.Light( id, component.Body, Hd( HdLights, objectId ), urpLight, name, enabled, out var tag, out var converted, Result.Information );
 					Hdrp.Add( name, converted );
 					if ( light != null ) { list.Add( light ); tags.Add( tag ); }
+				}
+				if ( component.Type == "218" && Context.TerrainFor?.Invoke( GuidOf( Field( component.Body, "m_TerrainData" ) ) ) is { } terrain )
+				{
+					// TerrainStorage covers [0, TerrainSize] in s&box +X (Unity +Z) and +Y (Unity -X).
+					// Shift the s&box Y origin by -UnitySizeX * UnitsPerMetre so the terrain footprint
+					// matches Unity's [0, UnitySizeX] extent after the +X -> -Y basis flip.
+					var posVec = Position( emitted.Position );
+					posVec[1] -= terrain.UnitySizeX * UnitsPerMetre;
+					node["Position"] = Join( posVec );
+					var terrainCollider = (Components.GetValueOrDefault( objectId ) ?? Array.Empty<Block>()).FirstOrDefault( c => c.Type == "154" );
+					var enableCollision = terrainCollider != null && Scalar( terrainCollider.Body, "m_Enabled" ) != "0";
+					list.Add( UnitySceneExport.Component( "Sandbox.Terrain", id, enabled, new()
+					{
+						["ClipMapLodExtentTexels"] = UnityTerrain.DefaultClipMapLodExtentTexels,
+						["ClipMapLodLevels"] = UnityTerrain.DefaultClipMapLodLevels,
+						["ColliderFlags"] = 0,
+						["Elasticity"] = null,
+						["EnableCollision"] = enableCollision,
+						["Friction"] = null,
+						["IsTrigger"] = false,
+						["MaterialOverride"] = null,
+						["RenderType"] = "On",
+						["RollingResistance"] = null,
+						["Static"] = true,
+						["Storage"] = terrain.StoragePath,
+						["SubdivisionFactor"] = 1,
+						["Surface"] = null,
+						["SurfaceVelocity"] = "0,0,0",
+						["TerrainHeight"] = terrain.TerrainHeight,
+						["TerrainSize"] = terrain.TerrainSize
+					} ) );
 				}
 			}
 			if ( tags.Count > 0 ) node["Tags"] = string.Join( ",", tags );
