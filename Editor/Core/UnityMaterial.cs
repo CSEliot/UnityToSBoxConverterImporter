@@ -12,6 +12,16 @@ namespace ImportUnityPackage;
 /// <summary>Best-effort conversion of text-serialized Standard/URP material properties.</summary>
 public sealed class UnityMaterial
 {
+	/// <summary>
+	/// Shader emitted for every generated .vmat. Explicit importer-side knob: a wind-capable
+	/// shader must be opted into at GENERATION time, never by patching generated assets.
+	/// complex.shader is REQUIRED for tree/leaf materials because it consumes TextureTranslucency
+	/// (the _iup_opacity map). The project-authored foliage.shader ignores that map, so with
+	/// F_ALPHA_TEST 1 it clips on the leaf atlas's own alpha channel and discards the trunk
+	/// geometry while the branches still render. That was the "missing trunk" regression.
+	/// </summary>
+	public static string DefaultShader { get; set; } = "shaders/complex.shader";
+
 	public Dictionary<string, string> Textures { get; } = new();
 	public Dictionary<string, double> Numbers { get; } = new();
 	public Dictionary<string, double[]> Colors { get; } = new();
@@ -487,7 +497,7 @@ public sealed class UnityMaterial
 		coordinates.Add( ("g_vTexCoordScale", Quote( $"[{F( scale?[0] ?? 1 )} {F( scale?[1] ?? 1 )}]" )) );
 		coordinates.Add( ("g_vTexCoordScrollSpeed", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
 
-		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader \"shaders/complex.shader\"\n" );
+		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( DefaultShader ) + "\n" );
 		if ( features.Count > 0 )
 		{
 			text.Append( "\n	//---- PBR ----\n" );
