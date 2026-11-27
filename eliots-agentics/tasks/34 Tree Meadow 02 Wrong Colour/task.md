@@ -28,6 +28,20 @@ Master answer to the API question (parent-verified, recorded here so the worker 
 
 ### Work Review
 
+2026-11-27 06:22 - Verdict: no further changes
+Critic id: 20261127_062002_55c935
+1. [Medium] task_journal/03-implementation.md:118-120; task.md:29,50 - no observation of the visual symptom is on disk; the verdict rests on serialized values alone. task.md:50 assigns the in-editor look check to the Director, so the Open: check line must name BOTH the already-fixed dark tint (removed at ff5182b) and the residual flat-versus-textured / M2 vertex-colour appearance difference; the journal's Open line names only the latter plus M1 closure. Fix: Master append an Open: check line naming both states before closure; Director performs the look check.
+2. [Low] task_journal/03-implementation.md:13-25 - keyword-count output is attributed to task34-foliage-probe2.py, whose source lines 11-15 emit no keyword counts; those lines come from task34-foliage-probe.py:10-11. Counts were independently re-derived as 0/0/0 from Foliage.shadergraph, so the conclusion holds, but the cited evidence source is wrong. Fix: correct the probe citation in the journal.
+3. [Low] task.md:67-68; task_journal/03-implementation.md:29-37 - census independently confirmed (18 materials with `_Leaf_Flat_Color: 1`, 17 with the stale keyword in m_InvalidKeywords, 0 in m_ValidKeywords, Tree_Mat_04 in neither), but it is recorded only in the journal, not under Post-Task Follow Ups. Fix: append the census result to task.md Post-Task Follow Ups.
+
+Checked, no finding: ff5182b removed both dark-tint branches; generated treemeadow_02.vmat:21-22 and tree_mat_03.vmat:22-23 carry white g_vColorTint with their source textures; Foliage.shadergraph contains no flat-colour keyword strings and PropertyNode of BooleanShaderProperty `_Leaf_Flat_Color` feeds the Branch predicate; guid 505a7257842a88842ad06ec7a42415db resolves to leafPatch_04.tga.meta; compile gate rerun 0W/0E; task34-foliage-probe3.py exists (1706 B) and is uncited by the journal; UnityMaterial.cs unchanged vs HEAD; no importer CLI run evidenced.
+Tree:
+- eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task.md - 51ca0082e804d3aa85d6bac61633ea967d5d5fc1 (`git hash-object --path="eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task.md" "eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task.md"`)
+- eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/status.md - 5b761709fe556d789a132ecd68cd9694e3961358 (`git hash-object --path="eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/status.md" "eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/status.md"`)
+- eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/01-failing-assertions.md - a1e984fb3b071dce7f17c2503ae976f0fa431320 (`git hash-object --path="eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/01-failing-assertions.md" "eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/01-failing-assertions.md"`)
+- eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/02-plan.md - 6b893f32a52b74d71ac2f431317c07d61f07d96a (`git hash-object --path="eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/02-plan.md" "eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/02-plan.md"`)
+- eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/03-implementation.md - b23f83f93c17af2dfb78cdd53a6d60711cf2dea3 (`git hash-object --path="eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/03-implementation.md" "eliots-agentics/tasks/34 Tree Meadow 02 Wrong Colour/task_journal/03-implementation.md"`)
+
 ## Clarification Q&A
 An (Director 2026-11-27 05:19, chat, verbatim): "I authorize the three symptom tasks now."
 An (Director 2026-11-27 05:19, chat, verbatim): "Open a fourth task for an AI-authored s&box Foliage shader now, but it'll be a secondary alternative backup, but let's build it."
@@ -66,3 +80,11 @@ When programming, portability and DRY are a priority.
 
 ## Post-Task Follow Ups
 Record whether the keyword-vs-float gate affects any other generated .vmat (census, not a patch).
+
+## Open Checks
+
+Open: Director's final in-editor look check must confirm BOTH (a) the dark tint is gone from SM_Env_Tree_Meadow_02_LOD0 and the tree / LOD-card materials (removed headlessly at ff5182b), and (b) the residual flat-versus-textured / M2 vertex-colour appearance difference is acceptable or is scheduled as follow-up work (task 35 owns the shader remedy). Closing on (a) alone is not permitted.
+
+Census (report-only, recorded here per critic finding 3): 18 foliage materials carry _Leaf_Flat_Color: 1; 17 carry the stale _LEAFFLATCOLOURSWITCH_ON in m_InvalidKeywords (explicitly OFF), 0 in m_ValidKeywords; Tree_Mat_04.mat carries neither. The Pipeline == Urp gate was NOT widened.
+
+Flagged, not applied (critic 06:22, verdict no further changes): [Low] task_journal/03-implementation.md:13-25 attributes the keyword-count output to task34-foliage-probe2.py, whose lines 11-15 emit no keyword counts; those lines come from task34-foliage-probe.py:10-11. The counts were independently re-derived as 0/0/0, so the conclusion holds. Correcting the journal would change a reviewed Tree hash; recorded here as an open item for a later authorised round.
