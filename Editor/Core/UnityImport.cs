@@ -462,6 +462,36 @@ public static class UnityImport
 							}
 						}
 					}
+					// A billboard far LOD carries its own FBX material and diffuse texture (the lily
+					// card's LillyPads_Medows_01.tga), while the consolidated VMDL has one global
+					// material table. When no converted Unity material resolved for a slot declared
+					// only by a lower LOD, inheriting the LOD0 slot paints the card with LOD0's whole
+					// atlas. Recover the card's own texture vmat from the FBX diffuse link before the
+					// inheritance runs. This is SOURCE-RECOVERED data from Unity's own FBX diffuse
+					// link, not a NEW MAPPING and not a pipeline conversion rule, so no Pipeline ==
+					// Urp gate applies; the existing options.Materials/options.Vmat scope is the gate.
+					// Master decision 2026-11-27 06:30 revises answer A4: that guard targeted
+					// synthesized LOD1 UV-subregion or card-material mappings, not recovered ones.
+					if ( options.Materials && options.Vmat )
+					{
+						var lowerOnlySlots = info.RendererSlots.Values
+							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 )
+							.SelectMany( b => b.EffectiveSlots )
+							.Where( s => !info.RendererSlots.Values.Any( b0 => (UnityLod.Level( b0.Mesh ) ?? 0) == 0 && b0.EffectiveSlots.Contains( s, StringComparer.OrdinalIgnoreCase ) ) )
+							.ToHashSet( StringComparer.OrdinalIgnoreCase );
+						var textureVmats = outputs.Where( p => p.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) )
+							.GroupBy( p => Path.GetFileNameWithoutExtension( p ), StringComparer.OrdinalIgnoreCase )
+							.Where( g => g.Count() == 1 )
+							.ToDictionary( g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase );
+						foreach ( var (slot, albedoFile) in info.MaterialAlbedoFiles )
+						{
+							if ( !lowerOnlySlots.Contains( slot ) ) continue;
+							var slotKey = slot.ToLowerInvariant() + ".vmat";
+							if ( remaps.ContainsKey( slotKey ) ) continue;
+							if ( textureVmats.TryGetValue( Path.GetFileNameWithoutExtension( albedoFile ), out var textureVmat ) )
+								remaps[slotKey] = DocumentPath( prefix + textureVmat );
+						}
+					}
 					InheritLowerLodSlots();
 					var defaultMaterial = prefabMaterials.Length == 1 && info.PrefabSlotMaterials.Count == 0 && info.AssignmentWarnings.Count == 0 ? MaterialFor( prefabMaterials[0] ) : null;
 					// Remember the pre-fallback state: the warning loop below must report what the source failed
