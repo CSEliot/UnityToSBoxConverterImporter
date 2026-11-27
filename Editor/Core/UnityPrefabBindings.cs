@@ -241,7 +241,7 @@ internal static class UnityPrefabBindings
 							var assigned = GuidOf( string.Join( " ", BlockLines( rendererBlock.Body, "m_Materials" ) ) );
 							if ( assigned.Length == 0 || !materialIds.Contains( assigned ) ) return (null, null, assigned, id);
 							if ( material != null && ( !material.Equals( assigned, StringComparison.OrdinalIgnoreCase ) ||
-								!mesh.Equals( binding.Mesh, StringComparison.OrdinalIgnoreCase ) ) ) return (assigned, null, assigned, id);
+								!mesh.Equals( binding.Mesh, StringComparison.OrdinalIgnoreCase ) ) ) return (model, null, assigned, id);
 							model = asset.Guid; mesh = binding.Mesh; material = assigned; renderer = id;
 						}
 						return (model, mesh, material, renderer);
@@ -257,11 +257,13 @@ internal static class UnityPrefabBindings
 						var guid = last.Material ?? first.Material ?? "";
 						var issue = new UnityModel.LodCardIssue( prefab.Path, mesh, guid,
 							"LODGroup renderer/mesh/material could not be resolved unambiguously; no card slot was guessed." );
-						if ( !models[owner].ModelInfo.LodMaterialIssues.Contains( issue ) ) models[owner].ModelInfo.LodMaterialIssues.Add( issue );
+						if ( !models.TryGetValue( owner, out var ownerModel ) ) continue;
+						if ( !ownerModel.ModelInfo.LodMaterialIssues.Contains( issue ) ) ownerModel.ModelInfo.LodMaterialIssues.Add( issue );
 						continue;
 					}
 					if ( first.Material.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
-					var target = models[last.Model].ModelInfo;
+					if ( !models.TryGetValue( last.Model, out var targetModel ) ) continue;
+					var target = targetModel.ModelInfo;
 				if ( target.LodMaterialGuids.TryGetValue( last.Mesh, out var previous ) )
 				{
 					if ( previous.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
