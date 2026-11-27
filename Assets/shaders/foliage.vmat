@@ -1,0 +1,41 @@
+// AI-authored Foliage backup material - SECONDARY ALTERNATIVE BACKUP.
+// All Foliage-group values are developer-tweakable; NEW MAPPING values are OFF/neutral by default.
+Layer0
+{
+	// Verified convention: engine-authored and generated .vmat files reference the .shader source path,
+	// not the compiled artifact. The compiled foliage.shader_c ships beside the .shader regardless.
+	shader "shaders/foliage.shader"
+
+	F_ALPHA_TEST 1
+	g_flAlphaTestReference "0.500"
+	g_flAntiAliasedEdgeStrength "1.000"
+
+	//---- Color (leaf base colour defaults WHITE per Director 2026-11-27 05:42) ----
+	g_flModelTintAmount "1.000"
+	g_vColorTint "[1.000000 1.000000 1.000000 1.000000]"
+	g_vLeafBaseColor "[1.000000 1.000000 1.000000]"
+	g_bFoliageFlatColor 0
+	TextureColor "imported/synty/polygonnaturebiomes/pnb_meadow_forest/textures/lod_cards/treemeadow_02.tga"
+	TextureTranslucency "imported/synty/polygonnaturebiomes/pnb_meadow_forest/textures/lod_cards/treemeadow_02_iup_opacity.png"
+
+	//---- Noise (NEW MAPPING strength/domain; OFF by default) ----
+	g_flFoliageUseColorNoise "1.000"
+	g_flFoliageColorNoiseStrength "0.000"
+	g_flFoliageColorNoiseLargeScale "0.250"
+	g_flFoliageColorNoiseFineScale "4.000"
+	g_bFoliageNoiseWorld 0
+
+	//---- Vertex colour (NEW MAPPING; OFF by default) ----
+	g_bFoliageVertexTint 0
+	g_flFoliageVertexTintStrength "0.000"
+
+	//---- Alpha (NEW MAPPING bias; neutral by default) ----
+	g_flFoliageAlphaClipBias "0.000"
+
+	//---- Wind (NEW MAPPING; OFF by default) ----
+	g_bFoliageWindEnabled 0
+	g_flFoliageWindAmount "0.000"
+	g_flFoliageWindFreq "1.000"
+	g_flFoliageWindNoiseScale "1.000"
+	g_vFoliageWindDirection "[1.000000 0.000000 0.000000]"
+}
