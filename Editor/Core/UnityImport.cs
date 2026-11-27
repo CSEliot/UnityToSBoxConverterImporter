@@ -418,44 +418,51 @@ public static class UnityImport
 					// highest-detail mesh's own slot target from the same LOD family: a coarser LOD
 					// approximates that mesh, not a different part of the model.
 					var renderersByMesh = info.RendererSlots.Values.ToArray();
-					foreach ( var slot in declaredSlots.Select( s => Path.GetFileNameWithoutExtension( s ) )
-						.Distinct( StringComparer.OrdinalIgnoreCase ) )
+					var distinctDeclaredSlots = declaredSlots.Select( s => Path.GetFileNameWithoutExtension( s ) )
+						.Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+					void InheritLowerLodSlots()
 					{
-						var key = slot.ToLowerInvariant() + ".vmat";
-						if ( remaps.ContainsKey( key ) ) continue;
-						var lowerOwners = renderersByMesh
-							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 && b.EffectiveSlots.Contains( slot, StringComparer.OrdinalIgnoreCase ) )
-							.ToArray();
-						if ( lowerOwners.Length == 0 ) continue;
-						var owner = lowerOwners[0];
-						var family = UnityModel.LodBase( owner.Mesh );
-						var lod0Meshes = renderersByMesh
-							.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) == 0 && UnityModel.LodBase( b.Mesh ).Equals( family, StringComparison.OrdinalIgnoreCase ) )
-							.ToArray();
-						string peer = null;
-						// 1. Prefer the same slot index on the family's LOD0 mesh.
-						var slotIndex = Array.FindIndex( owner.Slots, s => s.Equals( slot, StringComparison.OrdinalIgnoreCase ) );
-						if ( slotIndex >= 0 )
-							peer = lod0Meshes
-								.Where( b => slotIndex < b.Slots.Length )
-								.Select( b => b.Slots[slotIndex].ToLowerInvariant() + ".vmat" )
-								.FirstOrDefault( remaps.ContainsKey );
-						// 2. Otherwise prefer a remapped LOD0 slot not already used by this lower-LOD mesh itself.
-						peer ??= lod0Meshes
-							.SelectMany( b => b.EffectiveSlots )
-							.Where( s => !owner.EffectiveSlots.Contains( s, StringComparer.OrdinalIgnoreCase ) && remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
-							.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
-							.Select( s => s.ToLowerInvariant() + ".vmat" )
-							.FirstOrDefault();
-						// 3. Final fallback: any remapped LOD0 slot in the same LOD family.
-						peer ??= lod0Meshes
-							.SelectMany( b => b.EffectiveSlots )
-							.Where( s => remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
-							.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
-							.Select( s => s.ToLowerInvariant() + ".vmat" )
-							.FirstOrDefault();
-						if ( peer != null ) remaps[key] = remaps[peer];
+						foreach ( var slot in distinctDeclaredSlots )
+						{
+							var key = slot.ToLowerInvariant() + ".vmat";
+							if ( remaps.ContainsKey( key ) ) continue;
+							var lowerOwners = renderersByMesh
+								.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) > 0 && b.EffectiveSlots.Contains( slot, StringComparer.OrdinalIgnoreCase ) )
+								.ToArray();
+							if ( lowerOwners.Length == 0 ) continue;
+							foreach ( var owner in lowerOwners )
+							{
+								var family = UnityModel.LodBase( owner.Mesh );
+								var lod0Meshes = renderersByMesh
+									.Where( b => (UnityLod.Level( b.Mesh ) ?? 0) == 0 && UnityModel.LodBase( b.Mesh ).Equals( family, StringComparison.OrdinalIgnoreCase ) )
+									.ToArray();
+								string peer = null;
+								// 1. Prefer the same slot index on the family's LOD0 mesh.
+								var slotIndex = Array.FindIndex( owner.Slots, s => s.Equals( slot, StringComparison.OrdinalIgnoreCase ) );
+								if ( slotIndex >= 0 )
+									peer = lod0Meshes
+										.Where( b => slotIndex < b.Slots.Length )
+										.Select( b => b.Slots[slotIndex].ToLowerInvariant() + ".vmat" )
+										.FirstOrDefault( remaps.ContainsKey );
+								// 2. Otherwise prefer a remapped LOD0 slot not already used by this lower-LOD mesh itself.
+								peer ??= lod0Meshes
+									.SelectMany( b => b.EffectiveSlots )
+									.Where( s => !owner.EffectiveSlots.Contains( s, StringComparer.OrdinalIgnoreCase ) && remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
+									.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
+									.Select( s => s.ToLowerInvariant() + ".vmat" )
+									.FirstOrDefault();
+								// 3. Final fallback: any remapped LOD0 slot in the same LOD family.
+								peer ??= lod0Meshes
+									.SelectMany( b => b.EffectiveSlots )
+									.Where( s => remaps.ContainsKey( s.ToLowerInvariant() + ".vmat" ) )
+									.OrderBy( s => s, StringComparer.OrdinalIgnoreCase )
+									.Select( s => s.ToLowerInvariant() + ".vmat" )
+									.FirstOrDefault();
+								if ( peer != null ) { remaps[key] = remaps[peer]; break; }
+							}
+						}
 					}
+					InheritLowerLodSlots();
 					var defaultMaterial = prefabMaterials.Length == 1 && info.PrefabSlotMaterials.Count == 0 && info.AssignmentWarnings.Count == 0 ? MaterialFor( prefabMaterials[0] ) : null;
 					// Remember the pre-fallback state: the warning loop below must report what the source failed
 					// to resolve, not the neutral remap we synthesize for it.
@@ -499,7 +506,11 @@ public static class UnityImport
 						conversions++;
 						neutralReference = neutralPath.Reference;
 						if ( info.RendererSlots.Count == 0 ) defaultMaterial = neutralReference;
-						else foreach ( var slot in missingSlots ) remaps[slot.ToLowerInvariant() + ".vmat"] = neutralReference;
+						else
+						{
+							foreach ( var slot in missingSlots ) remaps[slot.ToLowerInvariant() + ".vmat"] = neutralReference;
+							InheritLowerLodSlots();
+						}
 						if ( groupedWarning )
 						{
 							var reason = info.Materials.Count == 0 ? "FBX contains no named material slots"
@@ -648,10 +659,23 @@ public static class UnityImport
 				try
 				{
 					var td = UnityTerrain.Read( asset.Source );
+					string defaultTmat = null;
 					var layerTmats = td.LayerGuids.Select( g =>
-						materialPaths.TryGetValue( g, out var mp ) && outputs.Contains( mp + ".tmat" )
-							? DocumentPath( prefix + mp + ".tmat" )
-							: "materials/default/default_terrain.tmat" ).ToArray();
+					{
+						if ( !string.IsNullOrEmpty( g ) && materialPaths.TryGetValue( g, out var mp ) && outputs.Contains( mp + ".tmat" ) )
+							return DocumentPath( prefix + mp + ".tmat" );
+						if ( defaultTmat == null )
+						{
+							var defRel = GeneratedPath( Path.ChangeExtension( asset.Path, ".default.tmat" ) );
+							documents.Add( (Output( defRel ), new UnityMaterial().ToTmat( _ => null )) );
+							conversions++;
+							defaultTmat = DocumentPath( prefix + defRel );
+							Issue( asset.Path, "unassigned-material", "One or more terrain layers did not resolve to a converted .tmat; using a generated neutral terrain material." );
+						}
+						return defaultTmat;
+					} ).ToArray();
+					if ( td.LayerGuids.Length > 32 )
+						warnings.Add( $"{asset.Path}: Unity terrain has {td.LayerGuids.Length} layers, but s&box supports at most 32; layers 32+ were clamped." );
 					var built = UnityTerrain.BuildStorage( td, layerTmats );
 					var terrainRel = GeneratedPath( Path.ChangeExtension( asset.Path, ".terrain" ) );
 					documents.Add( (Output( terrainRel ), built.Json) );

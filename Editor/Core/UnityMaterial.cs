@@ -32,6 +32,10 @@ public sealed class UnityMaterial
 	bool shaderTranslucent;
 	bool terrainLayer;
 	HashSet<string> declaredProperties;
+	static readonly string[] PrimaryColorProperties =
+	{
+		"_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap"
+	};
 	static readonly string[] ColorProperties =
 	{
 		"_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap",
@@ -62,7 +66,7 @@ public sealed class UnityMaterial
 	// URP/Lit carries these surface features as local keywords; a Shader Graph material stays
 	// report-only because its shader guid is not in the URP pipeline table (Pipeline == Unknown).
 	bool AlphaTest => shaderAlphaTest || Number( "_Mode", 0 ) == 1 || Number( "_AlphaClip", 0 ) == 1 || HdrpFeature( "_ALPHATEST_ON", "_AlphaCutoffEnable" )
-		|| Urp && HasKeyword( "_ALPHATEST_ON" );
+		|| Urp && HasKeyword( "_ALPHATEST_ON" ) || IsShaderGraph && HasValidKeyword( "_ALPHATEST_ON" );
 	bool Translucent => shaderTranslucent || Number( "_Mode", 0 ) >= 2 || Number( "_Surface", 0 ) == 1 || HdrpFeature( "_SURFACE_TYPE_TRANSPARENT", "_SurfaceType" )
 		|| Urp && (HasKeyword( "_SURFACE_TYPE_TRANSPARENT" ) || Number( "_SurfaceType", 0 ) == 1);
 	// HDRP has no Cull Off ShaderLab state: _CullMode 0 is CullMode.Off, and _DoubleSidedEnable mirrors
@@ -336,8 +340,17 @@ public sealed class UnityMaterial
 	internal static string Quote( string value ) => JsonSerializer.Serialize( value );
 
 	/// <summary>The albedo texture a generated material should be named after, if it has an unambiguous one.</summary>
-	public string ColorTextureGuid => ColorProperties.Where( Textures.ContainsKey ).Select( p => Textures[p] )
-		.Distinct( StringComparer.OrdinalIgnoreCase ).Take( 2 ).ToArray() is { Length: 1 } single ? single[0] : null;
+	public string ColorTextureGuid
+	{
+		get
+		{
+			var primary = PrimaryColorProperties.Where( Textures.ContainsKey ).Select( p => Textures[p] )
+				.Distinct( StringComparer.OrdinalIgnoreCase ).Take( 2 ).ToArray();
+			if ( primary.Length > 0 ) return primary.Length == 1 ? primary[0] : null;
+			return ColorProperties.Where( Textures.ContainsKey ).Select( p => Textures[p] )
+				.Distinct( StringComparer.OrdinalIgnoreCase ).Take( 2 ).ToArray() is { Length: 1 } single ? single[0] : null;
+		}
+	}
 
 	public string ToVmat( Func<string, string> resolve )
 	{

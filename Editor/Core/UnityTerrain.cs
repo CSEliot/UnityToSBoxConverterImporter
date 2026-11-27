@@ -393,7 +393,7 @@ public static class UnityTerrain
 	public static string[] ReadLayerGuids( string path )
 	{
 		if ( !IsTerrainDataAsset( path ) ) return Array.Empty<string>();
-		try { return Read( path ).LayerGuids; }
+		try { return ReadInternal( path, readTextures: false ).LayerGuids; }
 		catch { return Array.Empty<string>(); }
 	}
 
@@ -454,6 +454,8 @@ public static class UnityTerrain
 				if ( node.Children.Count > 0 && node.Children[0].Type == "Array" )
 				{
 					var arr = node.Children[0];
+					if ( arr.Children.Count < 2 )
+						throw new InvalidDataException( $"Malformed Array type tree on '{curPath}' at byte offset {pos}." );
 					offsets?.TryAdd( curPath, start );
 					CheckNeed( pos, 4, limit, curPath, node.Type );
 					var count = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( pos, 4 ) );
@@ -486,7 +488,12 @@ public static class UnityTerrain
 							throw new InvalidDataException( $"Implausible object array count {count} in '{curPath}' at byte offset {pos - 4}." );
 						var list = new object[count];
 						for ( var i = 0; i < count; i++ )
+						{
+							var elemStart = pos;
 							list[i] = ReadNode( elem, data, ref pos, limit, curPath, null );
+							if ( count > 1 && pos <= elemStart )
+								throw new InvalidDataException( $"Zero-length element in '{curPath}' array (count={count}) at byte offset {pos}." );
+						}
 						result = list;
 					}
 					if ( (arr.MetaFlag & AlignFlag) != 0 ) pos = Align4( pos );
@@ -519,9 +526,17 @@ public static class UnityTerrain
 		return typed;
 	}
 
+	static Dictionary<string, object> AsDict( object value, string context ) =>
+		value as Dictionary<string, object> ?? throw new InvalidDataException( $"Malformed {context} structure in TerrainData." );
+
 	/// <summary>Parses a Unity Force-Binary TerrainData asset using its embedded type tree.</summary>
-	public static TerrainData Read( string path )
+	public static TerrainData Read( string path ) => ReadInternal( path, readTextures: true );
+
+	static TerrainData ReadInternal( string path, bool readTextures )
 	{
+		var info = new FileInfo( path );
+		if ( info.Length > 512L * 1024 * 1024 )
+			throw new InvalidDataException( $"TerrainData '{path}' ({info.Length} bytes) exceeds the 512 MiB binary limit." );
 		var data = File.ReadAllBytes( path );
 		var parsed = ParseHeaderAndMetadata( data, requireTypeTree: true );
 		var textures = new Dictionary<long, AlphaTexture>();
@@ -534,9 +549,9 @@ public static class UnityTerrain
 			var type = parsed.Types[obj.TypeIndex];
 			var pos = (int)obj.AbsStart;
 			var limit = pos + obj.ByteSize;
-			if ( type.ClassId == ClassIdTexture2D )
+			if ( readTextures && type.ClassId == ClassIdTexture2D )
 			{
-				var tex = (Dictionary<string, object>)ReadNode( type.Root, data, ref pos, limit, "", null );
+				var tex = AsDict( ReadNode( type.Root, data, ref pos, limit, "", null ), $"Texture2D ({obj.PathId})" );
 				if ( pos != limit )
 					throw new InvalidDataException( $"Texture2D {obj.PathId} parse ended at {pos} instead of {limit}." );
 				var w = Field<int>( tex, "m_Width" );
@@ -547,9 +562,10 @@ public static class UnityTerrain
 				byte[] mip0 = Array.Empty<byte>();
 				if ( fmt == TextureFormatRgba32 && w > 0 && h > 0 )
 				{
-					var need = checked(w * h * 4);
-					if ( img.Length < need )
-						throw new InvalidDataException( $"Texture2D '{name}' (pathID={obj.PathId}) RGBA32 data truncated: {img.Length} < {need}." );
+					long needLong = (long)w * h * 4;
+					if ( needLong > int.MaxValue || img.Length < needLong )
+						throw new InvalidDataException( $"Texture2D '{name}' (pathID={obj.PathId}) RGBA32 data invalid/truncated: img={img.Length}, need={needLong}." );
+					var need = (int)needLong;
 					mip0 = new byte[need];
 					Buffer.BlockCopy( img, 0, mip0, 0, need );
 				}
@@ -558,7 +574,7 @@ public static class UnityTerrain
 			else if ( type.ClassId == ClassIdTerrainData )
 			{
 				terrainAbsStart = obj.AbsStart;
-				terrainObj = (Dictionary<string, object>)ReadNode( type.Root, data, ref pos, limit, "", fieldOffsets );
+				terrainObj = AsDict( ReadNode( type.Root, data, ref pos, limit, "", fieldOffsets ), $"TerrainData ({obj.PathId})" );
 				if ( pos != limit )
 					throw new InvalidDataException( $"TerrainData {obj.PathId} parse ended at {pos} instead of {limit}." );
 			}
@@ -583,29 +599,36 @@ public static class UnityTerrain
 
 		var splat = Field<Dictionary<string, object>>( terrainObj, "m_SplatDatabase" );
 		var alphaRes = Field<int>( splat, "m_AlphamapResolution" );
+		if ( alphaRes < 0 || alphaRes > 8192 )
+			throw new InvalidDataException( $"Invalid TerrainData m_AlphamapResolution {alphaRes} at offset {fieldOffsets.GetValueOrDefault( "Base.m_SplatDatabase.m_AlphamapResolution" )}." );
 		var alphaPtrs = Field<object[]>( splat, "m_AlphaTextures" );
 		var alphaList = new List<AlphaTexture>( alphaPtrs.Length );
-		foreach ( var ptrObj in alphaPtrs )
+		if ( readTextures )
 		{
-			var ptr = (Dictionary<string, object>)ptrObj;
-			var fileId = Field<int>( ptr, "m_FileID" );
-			var pathId = Field<long>( ptr, "m_PathID" );
-			if ( fileId != 0 || !textures.TryGetValue( pathId, out var tex ) )
-				throw new InvalidDataException( $"TerrainData m_AlphaTextures ref (fileID={fileId}, pathID={pathId}) missing embedded Texture2D." );
-			if ( tex.TextureFormat != TextureFormatRgba32 )
-				throw new InvalidDataException( $"Alpha texture '{tex.Name}' has unsupported TextureFormat {tex.TextureFormat} (expected {TextureFormatRgba32} RGBA32)." );
-			if ( tex.Width != alphaRes || tex.Height != alphaRes )
-				throw new InvalidDataException( $"Alpha texture '{tex.Name}' size {tex.Width}x{tex.Height} != m_AlphamapResolution {alphaRes}." );
-			alphaList.Add( tex );
+			foreach ( var ptrObj in alphaPtrs )
+			{
+				var ptr = AsDict( ptrObj, "m_AlphaTextures PPtr" );
+				var fileId = Field<int>( ptr, "m_FileID" );
+				var pathId = Field<long>( ptr, "m_PathID" );
+				if ( fileId == 0 && pathId == 0 ) { alphaList.Add( null ); continue; }
+				if ( fileId != 0 || !textures.TryGetValue( pathId, out var tex ) )
+					throw new InvalidDataException( $"TerrainData m_AlphaTextures ref (fileID={fileId}, pathID={pathId}) missing embedded Texture2D." );
+				if ( tex.TextureFormat != TextureFormatRgba32 )
+					throw new InvalidDataException( $"Alpha texture '{tex.Name}' has unsupported TextureFormat {tex.TextureFormat} (expected {TextureFormatRgba32} RGBA32)." );
+				if ( tex.Width != alphaRes || tex.Height != alphaRes )
+					throw new InvalidDataException( $"Alpha texture '{tex.Name}' size {tex.Width}x{tex.Height} != m_AlphamapResolution {alphaRes}." );
+				alphaList.Add( tex );
+			}
 		}
 
 		var layerPtrs = Field<object[]>( splat, "m_TerrainLayers" );
 		var layerGuids = new List<string>( layerPtrs.Length );
 		foreach ( var ptrObj in layerPtrs )
 		{
-			var ptr = (Dictionary<string, object>)ptrObj;
+			var ptr = AsDict( ptrObj, "m_TerrainLayers PPtr" );
 			var fileId = Field<int>( ptr, "m_FileID" );
-			if ( fileId <= 0 || fileId > parsed.ExternalGuids.Length )
+			if ( fileId == 0 ) { layerGuids.Add( "" ); continue; }
+			if ( fileId < 0 || fileId > parsed.ExternalGuids.Length )
 				throw new InvalidDataException( $"TerrainData m_TerrainLayers invalid external fileID {fileId}." );
 			layerGuids.Add( parsed.ExternalGuids[fileId - 1] );
 		}
@@ -677,8 +700,9 @@ public static class UnityTerrain
 		// ControlMap: pack top-2 splat weights into CompactTerrainMaterial (5b base, 5b overlay, 8b blend, 1b hole).
 		var layerCount = Math.Min( 32, Math.Min( tmatPaths.Count, data.AlphaTextures.Length * 4 ) );
 		var alphaRes = data.AlphamapResolution;
-		var holeRes = data.Holes.Length == alphaRes * alphaRes ? alphaRes
-			: data.Holes.Length == (srcRes - 1) * (srcRes - 1) ? srcRes - 1 : 0;
+		var alphaSq = (long)alphaRes * alphaRes;
+		var holeRes = alphaRes > 0 && data.Holes.Length == alphaSq ? alphaRes
+			: data.Holes.Length == (long)(srcRes - 1) * (srcRes - 1) ? srcRes - 1 : 0;
 
 		for ( var sy = 0; sy < res; sy++ )
 		{
@@ -699,7 +723,9 @@ public static class UnityTerrain
 					var pxOffset = (ax * alphaRes + ay) * 4;
 					for ( var layer = 0; layer < layerCount; layer++ )
 					{
-						var w = data.AlphaTextures[layer / 4].RgbaMip0[pxOffset + (layer & 3)];
+						var alphaTex = data.AlphaTextures[layer / 4];
+						if ( alphaTex == null || pxOffset + (layer & 3) >= alphaTex.RgbaMip0.Length ) continue;
+						var w = alphaTex.RgbaMip0[pxOffset + (layer & 3)];
 						if ( w > bestW )
 						{
 							secondW = bestW;

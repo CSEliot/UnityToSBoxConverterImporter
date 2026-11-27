@@ -933,7 +933,14 @@ internal static class UnityPrefabExport
 				UrpLights = UrpComponents( UrpComponentKind.Light );
 			}
 
-			var unconverted = Blocks.Where( b => !b.Stripped ).Select( b => b.Type switch { "154" => "TerrainCollider", "146" => "WheelCollider", "143" => "CharacterController", _ => null } )
+			var unconverted = Blocks.Where( b => !b.Stripped ).Select( b => b.Type switch
+				{
+					"154" when Context.TerrainFor?.Invoke( GuidOf( Field( b.Body, "m_TerrainData" ) ) ) != null => null,
+					"154" => "TerrainCollider",
+					"146" => "WheelCollider",
+					"143" => "CharacterController",
+					_ => null
+				} )
 				.Where( n => n != null ).Distinct().ToArray();
 			if ( unconverted.Length > 0 ) result.Information.Add( $"{string.Join( ", ", unconverted )} not converted." );
 			Instances = Blocks.Where( b => b.Type == "1001" ).ToDictionary( b => b.Id );
