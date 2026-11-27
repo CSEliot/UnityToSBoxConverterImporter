@@ -402,15 +402,16 @@ public sealed class UnityMaterial
 		if ( Colors.TryGetValue( "_BaseColor", out var baseColor ) || colorProperty == "_Diffuse" && Colors.TryGetValue( "_MainColor", out baseColor ) || Colors.TryGetValue( "_Color", out baseColor ) ) tint = baseColor;
 		if ( IsShaderGraph )
 		{
-			if ( (colorProperty == "_Leaf_Texture" || colorProperty == null) && (Number( "_Leaf_Flat_Color", 0 ) == 1 || Number( "_LeafFlatColourSwitch", 0 ) == 1)
-				&& (Colors.TryGetValue( "_Leaf_Base_Color", out var leafColor ) || Colors.TryGetValue( "_LeafBaseColour", out leafColor ))
-				&& leafColor.Take( 3 ).Any( v => v > 0 ) )
-				tint = new[] { leafColor[0], leafColor[1], leafColor[2], 1.0 };
-			else if ( colorProperty == "_Trunk_Texture" && (Number( "_Trunk_Flat_Color_Switch", 0 ) == 1 || Number( "_TrunkFlatColourSwitch", 0 ) == 1)
-				&& (Colors.TryGetValue( "_Trunk_Base_Color", out var trunkColor ) || Colors.TryGetValue( "_TrunkBaseColour", out trunkColor ))
-				&& trunkColor.Take( 3 ).Any( v => v > 0 ) )
-				tint = new[] { trunkColor[0], trunkColor[1], trunkColor[2], 1.0 };
-			else if ( tint.Take( 3 ).All( v => Math.Abs( v - 1.0 ) < 1e-6 )
+			// M1 (confirmed by the Foliage.shadergraph Branch walk): the flat colour REPLACES
+			// albedo in Unity, while g_vColorTint MULTIPLIES TextureColor in s&box. Copying
+			// _Leaf_Base_Color / _Trunk_Base_Color as a tint over an already-coloured albedo
+			// double-darkens foliage. The no-albedo fallback is materials/default/default_color.tga,
+			// a 1x1 24-bit TGA whose single pixel is 187/187/187 (light grey, not white), so the
+			// same tint darkens that path too. Suppression is unconditional; a faithful flat-colour
+			// look would need a neutral albedo, which is not recovered Unity data. KNOWN LIMITATION:
+			// Unity's noise-modulated flat colour is not reproduced here - s&box shows the textured
+			// albedo with a white tint. That appearance difference is recorded in task.md.
+			if ( tint.Take( 3 ).All( v => Math.Abs( v - 1.0 ) < 1e-6 )
 				&& Colors.TryGetValue( "_Tint", out var sgTint ) && sgTint.Take( 3 ).Any( v => v > 0 ) )
 				tint = new[] { sgTint[0], sgTint[1], sgTint[2], sgTint[3] > 0 ? sgTint[3] : 1.0 };
 		}
