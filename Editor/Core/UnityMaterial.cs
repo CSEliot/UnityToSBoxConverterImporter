@@ -13,14 +13,19 @@ namespace ImportUnityPackage;
 public sealed class UnityMaterial
 {
 	/// <summary>
-	/// Shader emitted for every generated .vmat. Explicit importer-side knob: a wind-capable
-	/// shader must be opted into at GENERATION time, never by patching generated assets.
-	/// complex.shader is REQUIRED for tree/leaf materials because it consumes TextureTranslucency
-	/// (the _iup_opacity map). The project-authored foliage.shader ignores that map, so with
-	/// F_ALPHA_TEST 1 it clips on the leaf atlas's own alpha channel and discards the trunk
-	/// geometry while the branches still render. That was the "missing trunk" regression.
+	/// Shader emitted for every non-glass generated .vmat (GlassVmat uses shaders/glass.shader).
+	/// Explicit importer-side knob: a wind-capable shader must be opted into at GENERATION time,
+	/// never by patching generated assets. complex.shader is REQUIRED for tree/leaf materials
+	/// because it consumes TextureTranslucency (the _iup_opacity map). The project-authored
+	/// foliage.shader ignores that map, so with F_ALPHA_TEST 1 it clips on the leaf atlas's
+	/// own alpha channel and discards the trunk geometry while the branches still render.
 	/// </summary>
-	public static string DefaultShader { get; set; } = "shaders/complex.shader";
+	static string defaultShader = "shaders/complex.shader";
+	public static string DefaultShader
+	{
+		get => defaultShader;
+		set => defaultShader = string.IsNullOrWhiteSpace( value ) ? "shaders/complex.shader" : value.Trim();
+	}
 
 	public Dictionary<string, string> Textures { get; } = new();
 	public Dictionary<string, double> Numbers { get; } = new();

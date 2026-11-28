@@ -184,8 +184,8 @@ public static class UnityImport
 		var materialPaths = MaterialOutputPaths( plan, textureSources );
 		// Task 38, NEW MAPPING source data: a Unity !u!205 LODGroup authors screenRelativeHeight
 		// and m_Size. Parse them once for the whole import, keyed by the FBX guid referenced by
-		// the prefab (preferring a prefab named after the model). Models with no LODGroup keep
-		// the legacy 0/50-step output byte-for-byte.
+		// the prefab (preferring a prefab named after the model). Models with no LODGroup fall back
+		// to UnityLod.SwitchDistance (0/50m step scaled by WorldUnitsPerMetre).
 		var lodModels = selected.Where( a => a.Kind == UnityAssetKind.Model ).ToArray();
 		var lodModelGuids = lodModels.Select( a => a.Guid ).ToHashSet( StringComparer.OrdinalIgnoreCase );
 		var lodModelPaths = lodModels.ToDictionary( a => a.Guid, a => a.Path, StringComparer.OrdinalIgnoreCase );
@@ -1212,19 +1212,22 @@ public static class UnityImport
 	/// <summary>
 	/// The LODGroupList node: one LODGroup per level. switch_threshold comes from the Unity
 	/// LODGroup's screenRelativeHeight/m_Size when present (a labelled NEW MAPPING), otherwise
-	/// from UnityLod's legacy 0/50 step. Serialized shape from engine/Definitions/modeldoc/
-	/// ModelDocApp.def:296-299 and the engine's citizen_lodgrouplist.vmdl_prefab:9-73.
+	/// from UnityLod's WorldUnitsPerMetre-scaled 0/50m fallback step. Serialized shape from
+	/// engine/Definitions/modeldoc/ModelDocApp.def:296-299 and citizen_lodgrouplist.vmdl_prefab:9-73.
 	/// </summary>
 	static string LodGroupList( IEnumerable<IGrouping<int, string>> levels, double[] heights, double size )
 	{
 		const string t = "			";
 		var text = new StringBuilder( $"{t}{{\n{t}	_class = \"LODGroupList\"\n{t}	children = \n{t}	[\n" );
+		var prevThreshold = 0.0;
 		foreach ( var level in levels.OrderBy( g => g.Key ) )
 		{
-			// NEW MAPPING when heights are present: derived from source coverage via a documented
-			// FOV/viewport convention. Null falls back to the old 0/50 step for prefabs with no
-			// LODGroup, keeping those generated models unchanged.
-			var threshold = UnityLod.SwitchDistance( level.Key, heights, size ) ?? UnityLod.SwitchDistance( level.Key );
+			// NEW MAPPING when heights are present: derived from source coverage in metres converted
+			// to s&box world units. Null falls back to UnityLod.SwitchDistance(level.Key), kept
+			// monotonic if a model has more LOD levels than serialized LODGroup entries.
+			var raw = UnityLod.SwitchDistance( level.Key, heights, size ) ?? UnityLod.SwitchDistance( level.Key );
+			var threshold = level.Key <= 0 ? raw : Math.Max( prevThreshold, raw );
+			prevThreshold = threshold;
 			text.Append( $"{t}		{{\n{t}			_class = \"LODGroup\"\n" );
 			text.Append( $"{t}			switch_threshold = {threshold.ToString( "0.0########", System.Globalization.CultureInfo.InvariantCulture )}\n" );
 			text.Append( $"{t}			meshes = \n{t}			[\n" );
@@ -1237,8 +1240,8 @@ public static class UnityImport
 	static string ModelDocument( string mesh, Dictionary<string, string> remaps, string defaultMaterial, string[] meshes, string[] collisionMeshes, double scale, bool convex, IReadOnlyList<UnityModel.BodyGroup> bodyGroups, double[] lodHeights, double lodSize )
 	{
 		const string indent = "							";
-		// Unity LODGroup heights, when present, give switch distances as a labelled NEW mapping.
-		// Without them every level keeps the legacy 0/50 step from mesh-name digits only.
+		// Unity LODGroup heights, when present, give switch distances as a labelled NEW mapping;
+		// otherwise UnityLod.SwitchDistance maps mesh-name digits using SwitchDistanceStep * WorldUnitsPerMetre.
 		var levels = meshes.Where( m => UnityLod.Level( m ) is not null )
 			.GroupBy( m => UnityLod.Level( m ).Value ).OrderBy( g => g.Key ).ToArray();
 		var lodGroups = bodyGroups.Count == 0 && levels.Length > 1 ? LodGroupList( levels, lodHeights, lodSize ) : "";
