@@ -6,12 +6,20 @@
 # usage: make_editor_check.py <unityimporterplus dir> <s&box game dir> <out dir>
 #   s&box game dir = the folder holding bin/managed/Sandbox.Engine.dll, e.g.
 #   ~/1-Development/1-SBox/1-Engine-Builds/Dev/sbox-public/game  or the Steam sbox install.
-import os, re, sys
+import glob, os, re, sys
 
 # Normalise to forward slashes here: on Windows os.path.abspath() returns C:\...\paths, and a
 # backslash in a re.sub() replacement string is parsed as an escape (C:\Users -> bad escape \U).
 project, game, out = (os.path.abspath(os.path.expanduser(a)).replace(os.sep, "/") for a in sys.argv[1:4])
-src = os.path.join(project, "Editor", "unityimporterplus.editor.csproj")
+editor_dir = os.path.join(project, "Editor")
+candidates = [
+    os.path.join(editor_dir, f"{os.path.basename(project)}.editor.csproj"),
+    os.path.join(editor_dir, "unityimporterplus.editor.csproj"),
+    *sorted(glob.glob(os.path.join(editor_dir, "*.editor.csproj"))),
+]
+src = next((p for p in candidates if os.path.isfile(p)), None)
+if not src:
+    sys.exit(f"no *.editor.csproj found under {editor_dir}")
 text = open(src, encoding="utf-8-sig").read()
 if not os.path.isfile(os.path.join(game, "bin", "managed", "Sandbox.Engine.dll")):
     sys.exit(f"{game} has no bin/managed/Sandbox.Engine.dll")
