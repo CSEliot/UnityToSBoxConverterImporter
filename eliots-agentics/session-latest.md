@@ -23,8 +23,3 @@ P0c: ONE canonical Unity build: 6000.7.0b10 (rev 4f3c1c5c4346) / URP 17.7.0, for
 
 ## Task Master Notes
 
-
-## 2026-11-29 01:35 - Hourly archive gate verified; Tasks 40-43 recon launched
-- Role-less archiver `58b02e3a` moved notes 136-169 (`2026-11-27` / `2026-11-28`, >1h old) into `eliots-agentics/archive/sessions/`, leaving the two preamble headings verbatim in `session-latest.md`.
-- Baseline verified at `d38db2f` (`0698d60` SyntyForest harness import): `assets=1931 converted=1656 files=3002 unresolved=50 (unassigned-material:17, missing-texture:13, ambiguous-material:12, lod-card-unresolved:7, prefab-material-assignment:1) warnings=141 info=10102`, `0` `conversion-skipped`, `verify_output.py` `checked 1627 files, 0 problems`.
-- Launched four parallel QUESTION-ONLY Task Workers (`32f69df4` Task 40, `027215a5` Task 41, `60ac5241` Task 42, `d745a19a` Task 43); NTFY and Signal void per Director standing override.
