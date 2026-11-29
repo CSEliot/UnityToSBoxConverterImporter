@@ -11,11 +11,12 @@ using System.Text.Json.Nodes;
 namespace ImportUnityPackage;
 
 /// <summary>
-/// Tiered water conversion shared across pond/lake water bodies and fallback water meshes:
-/// 1) Water shader graphs route away from opaque-white GlassVmat to translucent water .vmat materials
+/// Tiered water conversion shared across pond/lake water bodies and non-volume river/stream meshes:
+/// 1) Water shader graphs route away from opaque-white GlassVmat to dedicated water_surface.shader .vmat
+///    materials (depth absorption, refraction, scrolling normals, and optional river flow/foam streaks)
 ///    plus companion *.water.vmat assets targeting s&amp;box's Sandbox.WaterBody shader.
 /// 2) Flat horizontal pond/lake planes meeting deterministic heuristic checks emit Sandbox.WaterBody
-///    components in scene conversion; non-qualifying or tilted segments fall back cleanly to Tier 1.
+///    components in scene conversion; non-qualifying or tilted river segments fall back cleanly to Tier 1.
 /// </summary>
 public static class UnityWater
 {
@@ -36,10 +37,8 @@ public static class UnityWater
 	public static bool WaterVolumeEnableEffects { get; set; } = true;
 	public static bool WaterVolumeEnableUnderwater { get; set; } = true;
 
-	// Developer-tweakable shader/material routing and visual mapping scales.
+	// Developer-tweakable shader/material routing and visual mapping scales for WaterVolume (*.water.vmat).
 	public static string WaterVolumeShader { get; set; } = "shaders/water.shader";
-	public static string WaterMeshFallbackShader { get; set; } = "shaders/complex.shader";
-	public static string WaterMeshFallbackAlbedo { get; set; } = "materials/dev/primary_white_color.tga";
 	public static double WaterSurfaceOpacityScale { get; set; } = 0.25;
 	public static double WaterSurfaceColorScale { get; set; } = 0.5;
 	public static double WaterRoughnessScale { get; set; } = 0.35;
@@ -51,7 +50,50 @@ public static class UnityWater
 	public static double WaterFogAttenuationInches { get; set; } = 250.0;
 	public static double WaterFogDepthCurve { get; set; } = 1.0;
 	public static bool WaterFogDistanceEnabled { get; set; } = true;
-	public static double WaterFallbackOpacityScale { get; set; } = 0.70;
+
+	// Developer-tweakable routing and NEW MAPPING scales for non-volume water meshes (rivers/streams/canals).
+	public static string WaterSurfaceShader { get; set; } = "shaders/water_surface.shader";
+	public static double WaterMeshOpacityScale { get; set; } = 0.75;
+	public static double WaterMeshDepthVerticalWeight { get; set; } = 0.65;
+	// Water.shadergraph remaps _Normal_Tiling through [0..1] -> [0..0.04] cycles/metre.
+	public static double WaterMeshNormalTilingScale { get; set; } = 0.04;
+	public static double WaterMeshNormalPanSpeedScale { get; set; } = 0.04;
+	public static double WaterMeshNormalIntensityScale { get; set; } = 1.0;
+	public static bool WaterMeshWorldSpaceNormals { get; set; } = true;
+	public static double WaterMeshRefractionStrength { get; set; } = 0.25;
+	public static double WaterMeshFresnelStrength { get; set; } = 0.65;
+	public static double WaterMeshShoreEdgeOpacityScale { get; set; } = 0.60;
+	public static double WaterMeshScrollingOpacityScale { get; set; } = 1.0;
+	public static double WaterMeshScrollingSpeedScale { get; set; } = 1.0;
+	public static bool WaterMeshColorUniformsAreSrgb { get; set; } = true;
+
+	/// <summary>Shared extracted Unity Water.shadergraph material parameters reused by both WaterVolume and WaterSurface emitters.</summary>
+	internal sealed record WaterProfile(
+		double[] ShallowSrgb,
+		double[] DeepSrgb,
+		double[] VeryDeepSrgb,
+		double[] ShoreFoamSrgb,
+		string NormalTexture,
+		double NormalTiling,
+		double WaterNormalTiling,
+		double NormalIntensity,
+		double NormalPanSpeed,
+		double WaterNormalPanSpeed,
+		double Smoothness,
+		double ShallowsOpacity,
+		double BaseOpacity,
+		double DeepHeightMetres,
+		double VeryDeepHeightMetres,
+		double ShoreEdgeThicknessMetres,
+		double ShoreEdgeOpacity,
+		bool EnableFresnel,
+		double FresnelPower,
+		bool EnableScrolling,
+		string ScrollingTexture,
+		double ScrollingOpacity,
+		double[] ScrollingDirection,
+		double[] ScrollingTiling,
+		double[] ScrollingTintSrgb );
 
 	/// <summary>True when a Shader Graph asset path resolves to a Water graph (e.g. PNB_Core/Shaders/Water.shadergraph).</summary>
 	internal static bool IsWaterShaderGraphPath( string graphPath ) =>
@@ -76,30 +118,89 @@ public static class UnityWater
 		_ => null
 	};
 
-	/// <summary>
-	/// Tier 1 fallback .vmat for non-volume water surfaces (streams, sloped canals, water materials on generic meshes).
-	/// Uses non-additive complex.shader translucency with the Unity material's water tint rather than opaque-white GlassVmat.
-	/// </summary>
-	internal static string ToTranslucentWaterMeshVmat( UnityMaterial material, Func<string, string> resolve )
+	/// <summary>Extracts all shared Water.shadergraph properties once for both volume and mesh water emitters (DRY).</summary>
+	internal static WaterProfile ExtractProfile( UnityMaterial material, Func<string, string> resolve )
 	{
-		var shallow = PickColor( material,
-			"_Shallow_Color", "_Water_Shallow_Color", "_Deep_Color", "_Water_Deep_Color", "_BaseColor", "_Color" );
-		var normal = material.ResolveTexture( resolve, UnityMaterial.NormalPropertyNames ) ?? "materials/default/default_normal.tga";
-		var metal = Math.Clamp( material.Number( "_Metallic", 0 ), 0, 1 );
-		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.9 ) ), 0, 1 );
-		var rough = Math.Clamp( 1.0 - smoothness, 0.02, 1.0 );
-		var rawOpacity = material.Number( "_Base_Opacity", material.Number( "_Overall_Alpha", shallow[3] > 0 ? shallow[3] : 0.7 ) );
-		var opacity = Math.Clamp( rawOpacity * WaterFallbackOpacityScale, 0.08, 0.95 );
-		var normalTiling = Math.Max( 0.05, Math.Abs( material.Number( "_Water_Normal_Tiling", 1.0 ) ) );
+		var shallowSrgb = PickColorOr( material,
+			new[] { "_Shallow_Color", "_Water_Shallow_Color", "_Deep_Color", "_Water_Deep_Color", "_BaseColor", "_Color" },
+			0.47451, 0.54118, 0.27451 );
+		var deepSrgb = PickColorOr( material,
+			new[] { "_Deep_Color", "_Water_Deep_Color", "_Very_Deep_Color", "_Shallow_Color" },
+			0.14118, 0.33725, 0.16471 );
+		var veryDeepSrgb = PickColorOr( material,
+			new[] { "_Very_Deep_Color", "_Water_Very_Deep_Color", "_Deep_Color", "_Water_Deep_Color", "_Shallow_Color" },
+			0.14902, 0.20784, 0.12157 );
+		var shoreFoamSrgb = PickColorOr( material,
+			new[] { "_Shore_Foam_Color_Tint", "_Foam_Color", "_Shore_Wave_Color_Tint" },
+			0.61711, 0.69811, 0.56310 );
 
-		var features = new List<string> { "F_TRANSLUCENT 1" };
+		var normalTexture = material.ResolveTexture( resolve, UnityMaterial.NormalPropertyNames ) ?? "materials/default/default_normal.tga";
+		var normalTiling = Math.Max( 0.001, Math.Abs( material.Number( "_Normal_Tiling", material.Number( "_Water_Normal_Tiling", 5.0 ) ) ) );
+		var waterNormalTiling = Math.Max( 0.001, Math.Abs( material.Number( "_Water_Normal_Tiling", 0.04 ) ) );
+		var normalIntensity = material.Numbers.ContainsKey( "_Normal_Intensity" )
+			? Math.Max( 0.0, material.Number( "_Normal_Intensity", 0.152 ) )
+			: Math.Max( 0.0, material.Number( "_Water_Normal_Intensity", 1.0 ) );
+		var normalPanSpeed = Math.Abs( material.Number( "_Normal_Pan_Speed", 1.0 ) );
+		var waterNormalPanSpeed = Math.Abs( material.Number( "_Water_Normal_Pan_Speed", 1.0 ) );
+
+		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.776 ) ), 0.0, 1.0 );
+		var shallowsOpacity = Math.Clamp( material.Number( "_Shallows_Opacity", 0.819 ), 0.0, 1.0 );
+		var baseOpacity = Math.Clamp( material.Number( "_Base_Opacity", material.Number( "_Overall_Alpha", 0.941 ) ), 0.0, 1.0 );
+		var deepHeightMetres = Math.Clamp( material.Number( "_Deep_Height", material.Number( "_Depth_Height", 2.34 ) ), 0.05, 50.0 );
+		var veryDeepHeightMetres = Math.Clamp( material.Number( "_Very_Deep_Height", 5.85 ), deepHeightMetres + 0.05, 100.0 );
+
+		var shoreEdgeThicknessMetres = Math.Max( 0.0, material.Number( "_Shore_Edge_Thickness", 0.233 ) );
+		var shoreEdgeOpacity = Math.Clamp( material.Number( "_Shore_Edge_Opacity", 0.429 ), 0.0, 1.0 );
+		var enableFresnel = material.Number( "_Enable_Fresnel", 1.0 ) != 0;
+		var fresnelPower = Math.Clamp( material.Number( "_Fresnel_Power", 1.59 ), 0.2, 8.0 );
+
+		var enableScrolling = material.Number( "_Enable_Top_Scrolling_Texture", 0.0 ) != 0;
+		var scrollingTexture = enableScrolling ? material.ResolveTexture( resolve, "_Scrolling_Texture" ) : null;
+		var scrollingOpacity = Math.Max( 0.0, material.Number( "_Scrolling_Texture_Opacity", 0.098 ) );
+		var scrollingDir = PickVec2( material, "_Scrolling_Texture_Direction", 0.03, 0.22 );
+		var scrollingTiling = PickVec2( material, "_Scrolling_Texture_Tiling", 1.28, 2.95 );
+		var scrollingTint = PickColorOr( material, new[] { "_Scrolling_Texture_Tint", "_Top_Scroll_Color" }, 1.0, 1.0, 1.0 );
+
+		return new WaterProfile(
+			shallowSrgb, deepSrgb, veryDeepSrgb, shoreFoamSrgb,
+			normalTexture, normalTiling, waterNormalTiling, normalIntensity, normalPanSpeed, waterNormalPanSpeed,
+			smoothness, shallowsOpacity, baseOpacity,
+			deepHeightMetres, veryDeepHeightMetres,
+			shoreEdgeThicknessMetres, shoreEdgeOpacity,
+			enableFresnel, fresnelPower,
+			enableScrolling && scrollingTexture != null, scrollingTexture, scrollingOpacity, scrollingDir, scrollingTiling, scrollingTint );
+	}
+
+	/// <summary>
+	/// Tier 1 water surface .vmat for non-volume water meshes (sloped/curved rivers, streams, canals, generic planes).
+	/// Targets WaterSurfaceShader (shaders/water_surface.shader) with depth-based shallow/deep absorption,
+	/// background refraction, scrolling normals, and optional top scrolling flow/foam streaks.
+	/// </summary>
+	internal static string ToWaterSurfaceVmat( UnityMaterial material, Func<string, string> resolve )
+	{
+		var p = ExtractProfile( material, resolve );
+		var shader = string.IsNullOrWhiteSpace( WaterSurfaceShader ) ? "shaders/water_surface.shader" : WaterSurfaceShader.Trim();
+		var features = new List<string>();
 		if ( material.IsBackfaces ) features.Add( "F_RENDER_BACKFACES 1" );
+		if ( p.EnableScrolling ) features.Add( "F_SCROLLING_OVERLAY 1" );
 
-		var shader = string.IsNullOrWhiteSpace( WaterMeshFallbackShader ) ? "shaders/complex.shader" : WaterMeshFallbackShader.Trim();
-		var albedo = string.IsNullOrWhiteSpace( WaterMeshFallbackAlbedo ) ? "materials/dev/primary_white_color.tga" : WaterMeshFallbackAlbedo.Trim();
+		var metresToInches = UnityPrefabExport.UnitsPerMetre;
+		var deepHeightInches = Math.Clamp( p.DeepHeightMetres * metresToInches, 1.0, 4096.0 );
+		var veryDeepHeightInches = Math.Clamp( p.VeryDeepHeightMetres * metresToInches, deepHeightInches + 1.0, 8192.0 );
+		var shoreEdgeInches = Math.Clamp( p.ShoreEdgeThicknessMetres * metresToInches, 0.0, 256.0 );
+		var shoreEdgeOpacity = Math.Clamp( p.ShoreEdgeOpacity * WaterMeshShoreEdgeOpacityScale, 0.0, 1.0 );
+
+		var normalTiling = Math.Clamp( p.NormalTiling * WaterMeshNormalTilingScale, 0.001, 20.0 );
+		var normalPanSpeed = Math.Clamp( p.NormalPanSpeed * WaterMeshNormalPanSpeedScale, 0.0, 5.0 );
+		var normalScale = Math.Clamp( p.NormalIntensity * WaterMeshNormalIntensityScale, 0.0, 2.0 );
+		var roughness = Math.Clamp( 1.0 - p.Smoothness, 0.01, 1.0 );
+
 		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + UnityMaterial.Quote( shader ) + "\n" );
-		text.Append( "\n	//---- PBR ----\n" );
-		foreach ( var feature in features ) text.Append( '	' ).Append( feature ).Append( '\n' );
+		if ( features.Count > 0 )
+		{
+			text.Append( "\n	//---- Rendering ----\n" );
+			foreach ( var feature in features ) text.Append( '	' ).Append( feature ).Append( '\n' );
+		}
 
 		void Section( string name, params (string Key, string Value)[] entries )
 		{
@@ -107,31 +208,53 @@ public static class UnityWater
 			foreach ( var (k, v) in entries ) text.Append( '	' ).Append( k ).Append( ' ' ).Append( v ).Append( '\n' );
 		}
 
-		Section( "Ambient Occlusion",
-			("g_flAmbientOcclusionDirectDiffuse", UnityMaterial.Quote( UnityMaterial.FormatFloat( 0 ) )),
-			("g_flAmbientOcclusionDirectSpecular", UnityMaterial.Quote( UnityMaterial.FormatFloat( 0 ) )),
-			("TextureAmbientOcclusion", UnityMaterial.Quote( "materials/default/default_ao.tga" )) );
-		// complex.shader converts g_vColorTint via SrgbGammaToLinear in vertex shading, so emit sRGB source channels directly.
-		Section( "Color",
-			("g_flModelTintAmount", UnityMaterial.Quote( UnityMaterial.FormatFloat( 1 ) )),
-			("g_vColorTint", UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( shallow[0] )} {UnityMaterial.FormatColor( shallow[1] )} {UnityMaterial.FormatColor( shallow[2] )} {UnityMaterial.FormatColor( 1 )}]" )),
-			("TextureColor", UnityMaterial.Quote( albedo )) );
-		Section( "Fade",
-			("g_flFadeExponent", UnityMaterial.Quote( UnityMaterial.FormatFloat( 1 ) )) );
+		string Color3( double[] rgb ) => UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( rgb[0] )} {UnityMaterial.FormatColor( rgb[1] )} {UnityMaterial.FormatColor( rgb[2] )}]" );
+		string Vec2( double x, double y ) => UnityMaterial.Quote( $"[{UnityMaterial.FormatFloat( x )} {UnityMaterial.FormatFloat( y )}]" );
+
+		Section( "Depth",
+			("g_flDeepHeight", UnityMaterial.Quote( UnityMaterial.FormatFloat( deepHeightInches ) )),
+			("g_flDepthVerticalWeight", UnityMaterial.Quote( UnityMaterial.FormatFloat( WaterMeshDepthVerticalWeight ) )),
+			("g_flShoreEdgeOpacity", UnityMaterial.Quote( UnityMaterial.FormatFloat( shoreEdgeOpacity ) )),
+			("g_flShoreEdgeThickness", UnityMaterial.Quote( UnityMaterial.FormatFloat( shoreEdgeInches ) )),
+			("g_flVeryDeepHeight", UnityMaterial.Quote( UnityMaterial.FormatFloat( veryDeepHeightInches ) )),
+			("g_vShoreFoamColor", Color3( p.ShoreFoamSrgb )) );
+
+		if ( p.EnableScrolling )
+		{
+			Section( "Flow",
+				("g_flScrollingOpacity", UnityMaterial.Quote( UnityMaterial.FormatFloat( Math.Clamp( p.ScrollingOpacity * WaterMeshScrollingOpacityScale, 0.0, 2.0 ) ) )),
+				("g_vScrollingDirection", Vec2( p.ScrollingDirection[0] * WaterMeshScrollingSpeedScale, p.ScrollingDirection[1] * WaterMeshScrollingSpeedScale )),
+				("g_vScrollingTiling", Vec2( p.ScrollingTiling[0], p.ScrollingTiling[1] )),
+				("g_vScrollingTint", Color3( p.ScrollingTintSrgb )),
+				("TextureScrolling", UnityMaterial.Quote( p.ScrollingTexture )) );
+		}
+
 		Section( "Fog",
 			("g_bFogEnabled", UnityMaterial.Quote( "1" )) );
-		Section( "Metalness",
-			("g_flMetalness", UnityMaterial.Quote( UnityMaterial.FormatFloat( metal ) )) );
+
 		Section( "Normal",
-			("TextureNormal", UnityMaterial.Quote( normal )) );
-		Section( "Roughness",
-			("TextureRoughness", UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( rough )} {UnityMaterial.FormatColor( rough )} {UnityMaterial.FormatColor( rough )} {UnityMaterial.FormatColor( 0 )}]" )) );
-		Section( "Texture Coordinates",
-			("g_vTexCoordOffset", UnityMaterial.Quote( "[0.000 0.000]" )),
-			("g_vTexCoordScale", UnityMaterial.Quote( $"[{UnityMaterial.FormatFloat( normalTiling )} {UnityMaterial.FormatFloat( normalTiling )}]" )),
-			("g_vTexCoordScrollSpeed", UnityMaterial.Quote( "[0.000 0.000]" )) );
-		Section( "Translucent",
-			("TextureTranslucency", UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( opacity )} {UnityMaterial.FormatColor( opacity )} {UnityMaterial.FormatColor( opacity )} {UnityMaterial.FormatColor( 0 )}]" )) );
+			("g_bWorldSpaceNormals", UnityMaterial.Quote( WaterMeshWorldSpaceNormals ? "1" : "0" )),
+			("g_flNormalMapScaleFactor", UnityMaterial.Quote( UnityMaterial.FormatFloat( normalScale ) )),
+			("g_flNormalPanSpeed", UnityMaterial.Quote( UnityMaterial.FormatFloat( normalPanSpeed ) )),
+			("g_flNormalTiling", UnityMaterial.Quote( UnityMaterial.FormatFloat( normalTiling ) )),
+			("g_flWorldMetersPerUnit", UnityMaterial.Quote( "0.0254" )),
+			("TextureNormal", UnityMaterial.Quote( p.NormalTexture )) );
+
+		Section( "Surface",
+			("g_bEnableFresnel", UnityMaterial.Quote( p.EnableFresnel ? "1" : "0" )),
+			("g_flFresnelPower", UnityMaterial.Quote( UnityMaterial.FormatFloat( p.FresnelPower ) )),
+			("g_flFresnelStrength", UnityMaterial.Quote( UnityMaterial.FormatFloat( WaterMeshFresnelStrength ) )),
+			("g_flRefractionStrength", UnityMaterial.Quote( UnityMaterial.FormatFloat( WaterMeshRefractionStrength ) )),
+			("g_flRoughness", UnityMaterial.Quote( UnityMaterial.FormatFloat( roughness ) )) );
+
+		Section( "Water Color",
+			("g_bColorUniformsAreSrgb", UnityMaterial.Quote( WaterMeshColorUniformsAreSrgb ? "1" : "0" )),
+			("g_flBaseOpacity", UnityMaterial.Quote( UnityMaterial.FormatFloat( p.BaseOpacity ) )),
+			("g_flShallowsOpacity", UnityMaterial.Quote( UnityMaterial.FormatFloat( p.ShallowsOpacity ) )),
+			("g_flWaterOpacityScale", UnityMaterial.Quote( UnityMaterial.FormatFloat( WaterMeshOpacityScale ) )),
+			("g_vDeepColor", Color3( p.DeepSrgb )),
+			("g_vShallowColor", Color3( p.ShallowSrgb )),
+			("g_vVeryDeepColor", Color3( p.VeryDeepSrgb )) );
 
 		return text.Append( '}' ).ToString();
 	}
@@ -142,30 +265,21 @@ public static class UnityWater
 	/// </summary>
 	internal static string ToWaterVolumeVmat( UnityMaterial material, Func<string, string> resolve )
 	{
-		var shallowSrgb = PickColorOr( material,
-			new[] { "_Shallow_Color", "_Water_Shallow_Color", "_Deep_Color", "_Water_Deep_Color", "_BaseColor", "_Color" },
-			0.47451, 0.54118, 0.27451 );
-		var deepSrgb = PickColorOr( material,
-			new[] { "_Very_Deep_Color", "_Water_Very_Deep_Color", "_Deep_Color", "_Water_Deep_Color", "_Shallow_Color" },
-			0.14902, 0.20784, 0.12157 );
+		var p = ExtractProfile( material, resolve );
 
-		var surfaceColor = ToScaledLinear( shallowSrgb, WaterSurfaceColorScale );
-		var fogColor = ToScaledLinear( deepSrgb, WaterFogColorScale );
+		var surfaceColor = ToScaledLinear( p.ShallowSrgb, WaterSurfaceColorScale );
+		var fogColor = ToScaledLinear( p.VeryDeepSrgb, WaterFogColorScale );
 
-		var normal = material.ResolveTexture( resolve, UnityMaterial.NormalPropertyNames ) ?? "materials/default/default_normal.tga";
-		var tiling = Math.Max( 0.001, Math.Abs( material.Number( "_Water_Normal_Tiling", 0.04 ) ) );
-		var detailScale = Math.Clamp( WaterDetailScaleInches * (0.04 / tiling), 32.0, 4096.0 );
-		var detailSpeed = Math.Clamp( Math.Abs( material.Number( "_Water_Normal_Pan_Speed", 1.0 ) ) * WaterDetailSpeedScale, 0.0, 10.0 );
-		var normalIntensity = Math.Max( material.Number( "_Water_Normal_Intensity", 1.0 ), material.Number( "_Normal_Intensity", 1.0 ) );
-		var detailStrength = Math.Clamp( normalIntensity * 0.25 * WaterDetailStrengthScale, 0.05, 4.0 );
+		var detailScale = Math.Clamp( WaterDetailScaleInches * (0.04 / p.WaterNormalTiling), 32.0, 4096.0 );
+		var detailSpeed = Math.Clamp( p.WaterNormalPanSpeed * WaterDetailSpeedScale, 0.0, 10.0 );
+		var volumeNormalIntensity = Math.Max( material.Number( "_Water_Normal_Intensity", 1.0 ), material.Number( "_Normal_Intensity", 1.0 ) );
+		var detailStrength = Math.Clamp( volumeNormalIntensity * 0.25 * WaterDetailStrengthScale, 0.05, 4.0 );
 
 		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.92 ) ), 0.0, 1.0 );
 		var roughness = Math.Clamp( (1.0 - smoothness) * WaterRoughnessScale, 0.0, 1.0 );
-		var baseOpacity = material.Number( "_Base_Opacity", material.Number( "_Overall_Alpha", 0.941 ) );
-		var opacity = Math.Clamp( baseOpacity * WaterSurfaceOpacityScale, 0.0, 0.85 );
+		var opacity = Math.Clamp( p.BaseOpacity * WaterSurfaceOpacityScale, 0.0, 0.85 );
 
-		var deepHeightMetres = Math.Clamp( material.Number( "_Deep_Height", material.Number( "_Depth_Height", 2.34 ) ), 0.05, 50.0 );
-		var fogDepthEnd = Math.Clamp( deepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
+		var fogDepthEnd = Math.Clamp( p.DeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
 		var attenuation = Math.Clamp( WaterFogAttenuationInches, 1.0, 4096.0 );
 		var curve = Math.Clamp( WaterFogDepthCurve, 0.1, 4.0 );
 		var refraction = Math.Clamp( WaterRefractionStrength, 0.0, 10.0 );
@@ -183,7 +297,7 @@ public static class UnityWater
 		string Color4( double[] rgb ) => UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( rgb[0] )} {UnityMaterial.FormatColor( rgb[1] )} {UnityMaterial.FormatColor( rgb[2] )} {UnityMaterial.FormatColor( 0 )}]" );
 
 		Section( "Detail",
-			("DetailNormal", UnityMaterial.Quote( normal )),
+			("DetailNormal", UnityMaterial.Quote( p.NormalTexture )),
 			("DetailScale", UnityMaterial.Quote( UnityMaterial.FormatFloat( detailScale ) )),
 			("DetailSpeed", UnityMaterial.Quote( UnityMaterial.FormatFloat( detailSpeed ) )),
 			("DetailStrength", UnityMaterial.Quote( UnityMaterial.FormatFloat( detailStrength ) )) );
@@ -343,8 +457,12 @@ public static class UnityWater
 		return true;
 	}
 
-	static double[] PickColor( UnityMaterial material, params string[] names ) =>
-		PickColorOr( material, names, 0.25, 0.45, 0.35 );
+	static double[] PickVec2( UnityMaterial material, string name, double fallbackX, double fallbackY )
+	{
+		if ( material != null && material.Colors.TryGetValue( name, out var v ) && v.Length >= 2 )
+			return new[] { v[0], v[1] };
+		return new[] { fallbackX, fallbackY };
+	}
 
 	static double[] PickColorOr( UnityMaterial material, string[] names, double fallbackR, double fallbackG, double fallbackB )
 	{

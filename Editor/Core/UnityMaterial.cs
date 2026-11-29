@@ -399,7 +399,7 @@ public sealed class UnityMaterial
 	public string ToVmat( Func<string, string> resolve )
 	{
 		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
-		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToTranslucentWaterMeshVmat( this, resolve );
+		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToWaterSurfaceVmat( this, resolve );
 		// An untextured transparent Unity material is window glass; s&box draws that with its glass shader.
 		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
 
