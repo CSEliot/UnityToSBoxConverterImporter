@@ -181,6 +181,7 @@ public static class UnityImport
 			}
 		}
 		var convertedMaterials = new Dictionary<string, UnityMaterial>( StringComparer.OrdinalIgnoreCase );
+		var waterMaterials = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 		var materialPaths = MaterialOutputPaths( plan, textureSources );
 		// Task 38, NEW MAPPING source data: a Unity !u!205 LODGroup authors screenRelativeHeight
 		// and m_Size. Parse them once for the whole import, keyed by the FBX guid referenced by
@@ -378,6 +379,12 @@ public static class UnityImport
 						{
 							documents.Add( (Output( materialPaths[asset.Guid] + ".vmat" ), material.ToVmat( Resolve )) );
 							conversions++;
+							if ( UnityWater.IsWaterMaterial( material ) )
+							{
+								var waterRel = materialPaths[asset.Guid] + ".water.vmat";
+								documents.Add( (Output( waterRel ), UnityWater.ToWaterVolumeVmat( material, Resolve )) );
+								waterMaterials[asset.Guid] = DocumentPath( prefix + waterRel );
+							}
 							// A graph's shader guid is not in the URP shader table (Pipeline == Unknown by
 							// design, UnityMaterial.cs:50), so the project-level URP gate below owns this census.
 							// Record only after the .vmat is queued so a skipped material cannot trip
@@ -865,7 +872,7 @@ public static class UnityImport
 			context = new UnityPrefabExport.Context( byGuid, ( model, mesh ) => generatedModels.GetValueOrDefault( (model.Guid, mesh) ),
 				guid => prefabPaths.TryGetValue( guid, out var path ) ? DocumentPath( prefix + path ) : null, convertedPrefabs,
 				guid => materialPaths.TryGetValue( guid, out var path ) && outputs.Contains( path + ".vmat" ) ? DocumentPath( prefix + path + ".vmat" ) : null )
-			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor, TerrainFor = guid => convertedTerrains.GetValueOrDefault( guid ) };
+			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor, TerrainFor = guid => convertedTerrains.GetValueOrDefault( guid ), ConvertedMaterialFor = guid => convertedMaterials.GetValueOrDefault( guid ), WaterMaterialFor = guid => waterMaterials.GetValueOrDefault( guid ) };
 			foreach ( var asset in UnityPrefabExport.Order( plan.Assets.Where( a => a.Prefab ).Select( a => a.Asset ) ) )
 			{
 				cancel.ThrowIfCancellationRequested();

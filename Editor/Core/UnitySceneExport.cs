@@ -243,7 +243,8 @@ internal static class UnitySceneExport
 			int[] pending = null;
 			if ( NestAddedObjects ) (parent, prepend, pending) = Anchor( source, g, childName );
 			else prepend = Compose( ParentWorld( strippedId ), NoTransform );
-			var data = instance != null ? c.Instance( instance, prepend, pending, skips ) : c.Node( transform, false, prepend, pending, skips );
+			var parentWorld = ParentWorld( strippedId );
+			var data = instance != null ? c.Instance( instance, prepend, pending, skips, parentWorld ) : c.Node( transform, false, prepend, pending, skips, parentWorld );
 			if ( data == null ) { skipped++; return; }
 			if ( NestAddedObjects ) additions.Add( (owner.Id, AddedObject( "GameObject", Guid.Parse( data["__guid"].GetValue<string>() ), parent, "Children", data ), childName) );
 			else { objects.Add( data ); nested++; }
@@ -349,7 +350,7 @@ internal static class UnitySceneExport
 		// has no stub hangs under content that was lost and no root or child loop ever visited it. Counting it
 		// here makes TotalInstances and LostInstances partition the scene's placements instead of understating it.
 		foreach ( var instance in c.Instances.Values )
-			if ( !c.Stubs.ContainsKey( instance.Id ) && !skips.Has( instance.Id ) )
+			if ( !c.Stubs.ContainsKey( instance.Id ) && !c.ConvertedWaterInstances.Contains( instance.Id ) && !skips.Has( instance.Id ) )
 				skips.Loss( instance.Id, SkipCause.Unreached, c.InstanceName( instance ) );
 
 		// 6. Sky, ambient light and fog: HDRP's Volume overrides first, then Unity's RenderSettings.
@@ -890,6 +891,7 @@ internal static class UnitySceneExport
 	static JsonNode Single( double value ) => JsonValue.Create( (float)value );
 
 	/// <summary>sRGB to linear per channel; s&amp;box colours are linear floats.</summary>
+	internal static double ToLinear( double c ) => Linear( c );
 	static double Linear( double c ) => c <= 0.04045 ? c / 12.92 : Math.Pow( (c + 0.055) / 1.055, 2.4 );
 
 	/// <summary>r,g,b,a with five decimals, enough for a colour and stable across platforms.</summary>

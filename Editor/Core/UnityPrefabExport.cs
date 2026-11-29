@@ -746,6 +746,10 @@ internal static class UnityPrefabExport
 		public Func<string, string> PrimitiveModelFor { get; init; }
 		/// <summary>Converted s&amp;box TerrainStorage info by Unity TerrainData asset GUID; null when unconverted.</summary>
 		internal Func<string, UnityTerrain.ConvertedTerrain> TerrainFor { get; init; }
+		/// <summary>Parsed UnityMaterial by Unity .mat asset GUID; null when unconverted.</summary>
+		public Func<string, UnityMaterial> ConvertedMaterialFor { get; init; }
+		/// <summary>Companion *.water.vmat path (shaders/water.shader) by Unity .mat asset GUID; null for non-water materials.</summary>
+		public Func<string, string> WaterMaterialFor { get; init; }
 	}
 
 	/// <summary>+1/-1 per Unity axis: the mirror a subtree still owes. Identity when no component is negative.</summary>
@@ -876,6 +880,9 @@ internal static class UnityPrefabExport
 		public readonly Dictionary<long, JsonObject> Stubs = new();
 		/// <summary>The mirror axis of the source variant each stub points at (-1 for the prefab itself).</summary>
 		public readonly Dictionary<long, int> StubMirror = new();
+		/// <summary>PrefabInstance fileIDs promoted directly to a scene GameObject with Sandbox.WaterBody.</summary>
+		public readonly HashSet<long> ConvertedWaterInstances = new();
+		readonly HashSet<long> instancesWithChildren = new();
 		/// <summary>Set by a caller that converts an instance's added and removed objects itself (a scene does);
 		/// otherwise <see cref="Instance"/> reports them as not converted.</summary>
 		public bool ConvertsAdditions { get; set; }
@@ -969,6 +976,20 @@ internal static class UnityPrefabExport
 			// skeleton from one SkinnedModelRenderer whose bodygroups pick the visible meshes.
 			skinned = SkinnedRenderers( Blocks, ById, Transforms, Components, byGuid, context.ModelFor, Key, result );
 			mainCamera = MainCamera();
+			foreach ( var b in Blocks )
+			{
+				if ( b.Stripped ) continue;
+				if ( b.Type == "1001" )
+				{
+					var pId = IdOf( Field( b.Body, "m_TransformParent" ) );
+					if ( pId != 0 && StrippedInstance.TryGetValue( pId, out var ownerId ) ) instancesWithChildren.Add( ownerId );
+				}
+				else if ( b.Type is "4" or "224" )
+				{
+					var fatherId = IdOf( Field( b.Body, "m_Father" ) );
+					if ( fatherId != 0 && StrippedInstance.TryGetValue( fatherId, out var ownerId ) ) instancesWithChildren.Add( ownerId );
+				}
+			}
 		}
 
 		/// <summary>The mirror a file's root starts under: the variant's axis, or none.</summary>
@@ -1458,6 +1479,22 @@ internal static class UnityPrefabExport
 			return new JsonObject { ["indexed"] = new JsonObject { ["0"] = material } };
 		}
 
+		/// <summary>Tries to construct a scene GameObject carrying Sandbox.WaterBody for a flat water surface.</summary>
+		JsonObject TryEmitWaterBodyNode(
+			Guid goGuid, Guid waterComponentId, string name, bool active, bool enabled, bool isStatic, int unityLayer,
+			string materialGuid, UnityModel.Bounds3D localBoundsMetres, UnityTransform worldUnity, UnityTransform emittedLocalUnity )
+		{
+			if ( !ConvertsAdditions || string.IsNullOrEmpty( materialGuid ) || localBoundsMetres == null ) return null;
+			var material = Context.ConvertedMaterialFor?.Invoke( materialGuid );
+			var waterVmat = Context.WaterMaterialFor?.Invoke( materialGuid );
+			if ( !UnityWater.TryBuildWaterVolume( waterComponentId, enabled, unityLayer, material, waterVmat, localBoundsMetres, worldUnity, emittedLocalUnity, out var waterComp, out var adjustedSbox, out _ ) )
+				return null;
+			var waterNode = GameObject( goGuid, name, adjustedSbox, active );
+			if ( isStatic ) waterNode["Flags"] = StaticFlag;
+			((JsonArray)waterNode["Components"]).Add( waterComp );
+			return waterNode;
+		}
+
 		/// <summary>
 		/// One GameObject with its components and children. <paramref name="isRoot"/> is a prefab root, whose position
 		/// is zeroed because an instance replaces it; a scene root keeps its full transform. <paramref name="inherited"/>:
@@ -1466,7 +1503,7 @@ internal static class UnityPrefabExport
 		/// object (see <see cref="Unmirror"/>); null for none. <paramref name="skips"/>: a scene's collector, which
 		/// counts a child instance dropped here; null for a prefab, which reports the drop as a warning instead.
 		/// </summary>
-		public JsonObject Node( Block transform, bool isRoot, UnityTransform inherited = null, int[] pending = null, SkipCollector skips = null )
+		public JsonObject Node( Block transform, bool isRoot, UnityTransform inherited = null, int[] pending = null, SkipCollector skips = null, UnityTransform parentWorld = null )
 		{
 			pending ??= isRoot ? RootMirror : NoMirror;
 			var objectId = IdOf( Field( transform.Body, "m_GameObject" ) );
@@ -1485,6 +1522,7 @@ internal static class UnityPrefabExport
 			else if ( chain != null ) local = NoTransform;
 			else local = inherited == null ? unityLocal : Compose( inherited, unityLocal );
 			var (emitted, owed) = Unmirror( local, pending, chain != null );
+			var worldUnity = parentWorld == null ? unityLocal : Compose( parentWorld, unityLocal );
 			var node = GameObject( StableGuid( $"{Key}:{objectId}" ), name, ToSbox( emitted ), active );
 			// Any of Unity's static flags (lightmap, occluder, batching, navigation …) says the object never moves;
 			// s&box has the one flag for that, inherited by children.
@@ -1617,8 +1655,29 @@ internal static class UnityPrefabExport
 				copy["Model"] = ModelThrough( owed, skinnedModel, skinnedMesh, renderer["Model"]?.GetValue<string>() );
 				list.Add( copy );
 			}
+			var childMatches = Regex.Matches( Regex.Match( transform.Body, @"(?ms)^\s*m_Children:(.*?)(?=^\s*m_Father:)" ).Groups[1].Value, @"fileID:\s*(-?[0-9]+)" );
+			if ( ConvertsAdditions && !isRoot && childMatches.Count == 0 && (primitive != null || meshSource != null) )
+			{
+				var nodeComps = Components.GetValueOrDefault( objectId ) ?? Array.Empty<Block>();
+				var meshRenderer = nodeComps.FirstOrDefault( c => c.Type == "23" );
+				if ( meshRenderer != null && nodeComps.All( c => c.Type is "33" or "23" or "64" ) )
+				{
+					var matGuid = Regex.Matches( Section( meshRenderer.Body, "m_Materials" ), @"\{([^}]*)\}" ).Select( m => GuidOf( m.Value ) ).FirstOrDefault();
+					var bounds = primitive != null
+						? UnityWater.PrimitiveBoundsMetres( primitive )
+						: meshSource.ModelInfo.BoundsInMetres( meshSource.Metadata != null ? UnityImport.ReadText( meshSource.Metadata ) : null, meshNode );
+					var layer = go != null ? (int)Number( go.Body, "m_Layer" ) : 0;
+					var isStatic = go != null && Number( go.Body, "m_StaticEditorFlags" ) != 0;
+					var rendererEnabled = Scalar( meshRenderer.Body, "m_Enabled" ) != "0";
+					if ( TryEmitWaterBodyNode( StableGuid( $"{Key}:{objectId}" ), StableGuid( $"{Key}:{meshRenderer.Id}:waterbody" ), name, active, rendererEnabled, isStatic, layer, matGuid, bounds, worldUnity, emitted ) is JsonObject waterNode )
+					{
+						Result.Information.Add( $"{name}: promoted horizontal water plane ({bounds.SizeX * Math.Abs( worldUnity.Scale[0] ):0.#}m x {bounds.SizeZ * Math.Abs( worldUnity.Scale[2] ):0.#}m) to Sandbox.WaterBody." );
+						return waterNode;
+					}
+				}
+			}
 			var children = (JsonArray)node["Children"];
-			foreach ( Match child in Regex.Matches( Regex.Match( transform.Body, @"(?ms)^\s*m_Children:(.*?)(?=^\s*m_Father:)" ).Groups[1].Value, @"fileID:\s*(-?[0-9]+)" ) )
+			foreach ( Match child in childMatches )
 			{
 				var childId = long.Parse( child.Groups[1].Value, CultureInfo.InvariantCulture );
 				if ( StrippedInstance.TryGetValue( childId, out var instanceId ) )
@@ -1627,13 +1686,13 @@ internal static class UnityPrefabExport
 					{
 						// Instance reports a source it cannot resolve to the collector, so a null here is already
 						// counted; a prefab conversion (no collector) still gets its per-instance warning.
-						if ( Instance( instance, chain, owed, skips ) is JsonObject nested ) children.Add( nested );
+						if ( Instance( instance, chain, owed, skips, worldUnity ) is JsonObject nested ) children.Add( nested );
 					}
 					// A stripped object naming an instance the file does not hold: its null was discarded here.
 					else skips?.Loss( instanceId, SkipCause.MissingInstance, $"instance {instanceId}" );
 				}
 				else if ( ById.TryGetValue( childId, out var childTransform ) && !childTransform.Stripped && !skinned.DroppedObjects.Contains( IdOf( Field( childTransform.Body, "m_GameObject" ) ) ) )
-					children.Add( Node( childTransform, false, chain, owed, skips ) );
+					children.Add( Node( childTransform, false, chain, owed, skips, worldUnity ) );
 			}
 			DeduplicateLodRenderers( children );
 			return node;
@@ -1692,7 +1751,7 @@ internal static class UnityPrefabExport
 		/// Returns null when the source prefab was not converted; <paramref name="skips"/> (a scene's) counts that
 		/// loss under its cause, while a prefab conversion reports it as a warning.
 		/// </summary>
-		public JsonObject Instance( Block instance, UnityTransform prepend, int[] pending = null, SkipCollector skips = null )
+		public JsonObject Instance( Block instance, UnityTransform prepend, int[] pending = null, SkipCollector skips = null, UnityTransform parentWorld = null )
 		{
 			pending ??= NoMirror;
 			var sourceGuid = GuidOf( Field( instance.Body, "m_SourcePrefab" ) );
@@ -1714,6 +1773,9 @@ internal static class UnityPrefabExport
 			var sourceChains = plain.Chains;
 			var sourceParents = plain.Parents;
 			var componentOverrides = new List<(long Target, string Property, JsonNode Value)>();
+			string slot0MaterialOverrideGuid = null;
+			int? rootLayerOverride = null;
+			bool? rootStaticOverride = null;
 			// Overrides on objects below the nested root, keyed by the source GameObject's fileID.
 			var childTransforms = new Dictionary<long, UnityTransform>();
 			var childNames = new Dictionary<long, string>();
@@ -1758,6 +1820,13 @@ internal static class UnityPrefabExport
 					&& Reference( component.Body, "m_CorrespondingSourceObject" ) == plain.WrapperRootTransformId;
 				var rootTransform = target == plain.RootTransformId
 					|| plain.IsWrapper && localPath && ( wrapperRoot || !hasWrapperRootOverride && !plain.ById.ContainsKey( target ) );
+				if ( slot.Success && int.TryParse( slot.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var slotIdx ) && slotIdx == 0 )
+				{
+					var assignedMat = GuidOf( modification.Groups["reference"].Value );
+					if ( !string.IsNullOrEmpty( assignedMat ) ) slot0MaterialOverrideGuid = assignedMat;
+				}
+				if ( targetObject == sourceRootObject && path == "m_Layer" ) rootLayerOverride = (int)Parse();
+				if ( targetObject == sourceRootObject && path == "m_StaticEditorFlags" ) rootStaticOverride = (int)Parse() != 0;
 				if ( rootTransform && path.StartsWith( "m_LocalPosition." ) && axis is >= 0 and < 3 ) unity.Position[axis] = Parse();
 				else if ( rootTransform && path.StartsWith( "m_LocalRotation." ) && axis >= 0 ) unity.Rotation[axis] = Parse();
 				else if ( rootTransform && path.StartsWith( "m_LocalScale." ) && axis is >= 0 and < 3 ) unity.Scale[axis] = Parse();
@@ -1821,12 +1890,68 @@ internal static class UnityPrefabExport
 				else if ( targetObject == sourceRootObject && path == "m_StaticEditorFlags" && Parse() == plain.RootFlags ) { }
 				else skipped.Add( path );
 			}
+			// A mirrored placement keeps a positive scale and points at the prefab seen through that mirror.
+			var (emitted, owed) = Unmirror( prepend == null ? unity : Compose( prepend, unity ), pending, false );
+			if ( ConvertsAdditions
+				&& !instancesWithChildren.Contains( instance.Id )
+				&& !Regex.IsMatch( instance.Body, @"(?m)^\s*m_AddedGameObjects:\s*\r?\n\s*-" )
+				&& !Regex.IsMatch( instance.Body, @"(?m)^\s*m_AddedComponents:\s*\r?\n\s*-" ) )
+			{
+				UnityModel.Bounds3D waterBounds = null;
+				string waterMatGuid = null;
+				var rendererEnabled = true;
+				var canInspect = false;
+				if ( plain.IsWrapper && plain.RendererIds.Length == 1 && plain.Asset != null )
+				{
+					var rendererId = plain.RendererIds[0];
+					var binding = UnityPrefabBindings.WrapperRenderer( plain.Asset, rendererId, out _ );
+					var slotName = binding?.EffectiveSlots.FirstOrDefault();
+					var baseMat = slotName == null ? null
+						: plain.Asset.ModelInfo.MeshSlotMaterials.TryGetValue( binding.Mesh, out var meshSlots ) && meshSlots.TryGetValue( slotName, out var perMesh ) ? perMesh
+						: plain.Asset.ModelInfo.PrefabSlotMaterials.GetValueOrDefault( slotName );
+					waterMatGuid = slot0MaterialOverrideGuid ?? baseMat;
+					waterBounds = binding == null ? null : plain.Asset.ModelInfo.BoundsInMetres( plain.Asset.Metadata != null ? UnityImport.ReadText( plain.Asset.Metadata ) : null, binding.Mesh );
+					var enabledOverride = componentOverrides.LastOrDefault( o => o.Target == rendererId && o.Property == "__enabled" );
+					if ( enabledOverride.Value is JsonValue ev && ev.TryGetValue<bool>( out var eb ) ) rendererEnabled = eb;
+					canInspect = true;
+				}
+				else if ( !plain.IsWrapper && plain.ById.Values.Count( b => b.Type == "1" && !b.Stripped ) == 1 )
+				{
+					var rootComps = plain.Blocks.Where( b => !b.Stripped && b.Type is not ("1" or "4" or "224") && IdOf( Field( b.Body, "m_GameObject" ) ) == sourceRootObject ).ToArray();
+					var rf = rootComps.FirstOrDefault( c => c.Type == "33" );
+					var rr = rootComps.FirstOrDefault( c => c.Type == "23" );
+					if ( rf != null && rr != null && rootComps.All( c => c.Type is "33" or "23" or "64" ) )
+					{
+						var meshRef = Field( rf.Body, "m_Mesh" );
+						if ( UnityPrimitives.Find( GuidOf( meshRef ), IdOf( meshRef ) ) is UnityPrimitives.Shape prim )
+							waterBounds = UnityWater.PrimitiveBoundsMetres( prim );
+						else if ( byGuid.TryGetValue( GuidOf( meshRef ), out var modelAsset ) && modelAsset.Kind == UnityAssetKind.Model )
+							waterBounds = modelAsset.ModelInfo.BoundsInMetres( modelAsset.Metadata != null ? UnityImport.ReadText( modelAsset.Metadata ) : null, MeshName( modelAsset, IdOf( meshRef ) ) );
+						var baseMat = Regex.Matches( Section( rr.Body, "m_Materials" ), @"\{([^}]*)\}" ).Select( m => GuidOf( m.Value ) ).FirstOrDefault();
+						waterMatGuid = slot0MaterialOverrideGuid ?? baseMat;
+						rendererEnabled = Scalar( rr.Body, "m_Enabled" ) != "0";
+						var enabledOverride = componentOverrides.LastOrDefault( o => o.Target == rr.Id && o.Property == "__enabled" );
+						if ( enabledOverride.Value is JsonValue ev && ev.TryGetValue<bool>( out var eb ) ) rendererEnabled = eb;
+						canInspect = true;
+					}
+				}
+				if ( canInspect && waterBounds != null && !string.IsNullOrEmpty( waterMatGuid ) )
+				{
+					var layer = rootLayerOverride ?? (plain.RootObjectBlock != null ? (int)Number( plain.RootObjectBlock.Body, "m_Layer" ) : 0);
+					var isStatic = rootStaticOverride ?? ((int)plain.RootFlags != 0);
+					var worldUnity = parentWorld == null ? unity : Compose( parentWorld, unity );
+					if ( TryEmitWaterBodyNode( InstanceGuid( instance.Id ), StableGuid( $"{Key}:{instance.Id}:waterbody" ), name, active, rendererEnabled, isStatic, layer, waterMatGuid, waterBounds, worldUnity, emitted ) is JsonObject waterNode )
+					{
+						ConvertedWaterInstances.Add( instance.Id );
+						Result.Information.Add( $"{name}: promoted horizontal water prefab instance ({waterBounds.SizeX * Math.Abs( worldUnity.Scale[0] ):0.#}m x {waterBounds.SizeZ * Math.Abs( worldUnity.Scale[2] ):0.#}m) to Sandbox.WaterBody." );
+						return waterNode;
+					}
+				}
+			}
 			if ( skipped.Count > 0 ) Result.Information.Add( $"{name}: nested prefab overrides not converted: {string.Join( ", ", skipped.Distinct() )}." );
 			if ( !ConvertsAdditions && (Regex.IsMatch( instance.Body, @"(?m)^\s*m_RemovedComponents:\s*\r?\n\s*-" ) || Regex.IsMatch( instance.Body, @"(?m)^\s*m_AddedGameObjects:\s*\r?\n\s*-" )) )
 				Result.Information.Add( $"{name}: added or removed objects/components on the nested prefab instance are not converted." );
 
-			// A mirrored placement keeps a positive scale and points at the prefab seen through that mirror.
-			var (emitted, owed) = Unmirror( prepend == null ? unity : Compose( prepend, unity ), pending, false );
 			var source = IsMirror( owed ) ? SourceOf( sourceGuid, UnityPrefabExport.MirrorAxis( owed ) ) : plain;
 			if ( source.Problem != null )
 			{

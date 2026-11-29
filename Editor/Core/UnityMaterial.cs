@@ -77,6 +77,9 @@ public sealed class UnityMaterial
 		"_Base_Normal", "_Top_Normal",
 		"_Triplanar_Normal_Texture_Top", "_Triplanar_Normal_Texture_Side", "_Triplanar_Normal_Texture_Bottom"
 	};
+	internal static string[] NormalPropertyNames => NormalProperties;
+	internal bool IsTranslucent => Translucent;
+	internal bool IsBackfaces => Backfaces;
 	public IEnumerable<string> ColorTextureGuids => ColorProperties.Where( Textures.ContainsKey ).Select( p => Textures[p] );
 	/// <summary>Serialized valid/legacy shader keywords; pipeline tables use this as guid evidence.</summary>
 	public bool HasKeyword( string keyword ) => keywords.Contains( keyword );
@@ -161,6 +164,8 @@ public sealed class UnityMaterial
 	public bool IsFoliageShaderGraph => IsShaderGraph
 		&& !string.IsNullOrEmpty( ShaderGraphPath )
 		&& string.Equals( Path.GetFileName( ShaderGraphPath ), "Foliage.shadergraph", StringComparison.OrdinalIgnoreCase );
+	/// <summary>True when this material resolves to a Water Shader Graph (e.g. PNB_Core/Shaders/Water.shadergraph).</summary>
+	public bool IsWaterShaderGraph => IsShaderGraph && UnityWater.IsWaterShaderGraphPath( ShaderGraphPath );
 	static readonly Regex GuidPattern = new( @"guid:\s*([a-fA-F0-9]{32})" );
 
 	public static IEnumerable<string> References( string text ) => GuidPattern.Matches( text )
@@ -363,6 +368,7 @@ public sealed class UnityMaterial
 		return result;
 	}
 
+	internal string ResolveTexture( Func<string, string> resolve, params string[] names ) => Texture( resolve, names );
 	string Texture( Func<string, string> resolve, params string[] names )
 	{
 		foreach ( var name in names )
@@ -371,6 +377,8 @@ public sealed class UnityMaterial
 	}
 	public double Number( string name, double fallback ) => Numbers.GetValueOrDefault( name, fallback );
 	// The material editor writes fixed-precision scalars and six-decimal colour channels.
+	internal static string FormatFloat( double value ) => F( value );
+	internal static string FormatColor( double value ) => C( value );
 	static string F( double value ) => (double.IsFinite( value ) ? value : 0).ToString( "0.000", CultureInfo.InvariantCulture );
 	static string C( double value ) => (double.IsFinite( value ) ? value : 0).ToString( "0.000000", CultureInfo.InvariantCulture );
 	internal static string Quote( string value ) => JsonSerializer.Serialize( value );
@@ -391,6 +399,7 @@ public sealed class UnityMaterial
 	public string ToVmat( Func<string, string> resolve )
 	{
 		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
+		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToTranslucentWaterMeshVmat( this, resolve );
 		// An untextured transparent Unity material is window glass; s&box draws that with its glass shader.
 		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
 

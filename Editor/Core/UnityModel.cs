@@ -13,6 +13,17 @@ public sealed class UnityModel
 {
 	public sealed record BodyGroupChoice( string Name, string[] Meshes );
 	public sealed record BodyGroup( string Name, BodyGroupChoice[] Choices );
+	public sealed record Bounds3D( double MinX, double MaxX, double MinY, double MaxY, double MinZ, double MaxZ )
+	{
+		public double SizeX => MaxX - MinX;
+		public double SizeY => MaxY - MinY;
+		public double SizeZ => MaxZ - MinZ;
+		public double CenterX => (MinX + MaxX) * 0.5;
+		public double CenterY => (MinY + MaxY) * 0.5;
+		public double CenterZ => (MinZ + MaxZ) * 0.5;
+	}
+	public Bounds3D LocalBounds { get; private set; }
+	public Dictionary<string, Bounds3D> MeshLocalBounds { get; } = new( StringComparer.OrdinalIgnoreCase );
 	/// <summary>Meshes the FBX binds to its skeleton with a skin deformer; they render through a SkinnedModelRenderer.</summary>
 	public HashSet<string> SkinnedMeshes { get; } = new( StringComparer.OrdinalIgnoreCase );
 	public bool Skinned => SkinnedMeshes.Count > 0;
@@ -115,6 +126,38 @@ public sealed class UnityModel
 	public List<string> Meshes { get; } = new();
 	public List<string> PrefabMaterials { get; } = new();
 	public Dictionary<string, string> MaterialAlbedoFiles { get; } = new( StringComparer.OrdinalIgnoreCase );
+	public Bounds3D BoundsInMetres( string metadata, string meshName = null )
+	{
+		var b = !string.IsNullOrEmpty( meshName ) && MeshLocalBounds.TryGetValue( meshName, out var meshBounds )
+			? meshBounds
+			: LocalBounds;
+		if ( b == null ) return null;
+		var s = ImportScale( metadata );
+		return new Bounds3D( b.MinX * s, b.MaxX * s, b.MinY * s, b.MaxY * s, b.MinZ * s, b.MaxZ * s );
+	}
+
+	static Bounds3D ComputeBounds( double[] vertices )
+	{
+		if ( vertices == null || vertices.Length < 3 ) return null;
+		double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+		double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+		double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
+		for ( var i = 0; i + 2 < vertices.Length; i += 3 )
+		{
+			double x = vertices[i], y = vertices[i + 1], z = vertices[i + 2];
+			if ( !double.IsFinite( x ) || !double.IsFinite( y ) || !double.IsFinite( z ) ) continue;
+			if ( x < minX ) minX = x; if ( x > maxX ) maxX = x;
+			if ( y < minY ) minY = y; if ( y > maxY ) maxY = y;
+			if ( z < minZ ) minZ = z; if ( z > maxZ ) maxZ = z;
+		}
+		return double.IsFinite( minX ) ? new Bounds3D( minX, maxX, minY, maxY, minZ, maxZ ) : null;
+	}
+
+	static Bounds3D UnionBounds( Bounds3D a, Bounds3D b ) => a == null ? b : b == null ? a : new Bounds3D(
+		Math.Min( a.MinX, b.MinX ), Math.Max( a.MaxX, b.MaxX ),
+		Math.Min( a.MinY, b.MinY ), Math.Max( a.MaxY, b.MaxY ),
+		Math.Min( a.MinZ, b.MinZ ), Math.Max( a.MaxZ, b.MaxZ ) );
+
 	public double? UnitScaleCentimeters { get; private set; }
 	public double ImportScale( string metadata )
 	{
@@ -232,11 +275,37 @@ public sealed class UnityModel
 			using var textReader = new StreamReader( stream );
 			var links = new UnityAsciiFbxLinks();
 			var asciiBindings = new UnityFbxBindings();
+			var inVertices = false;
+			var vertexValues = new List<double>();
 			string line;
 			while ( (line = textReader.ReadLine()) != null )
 			{
 				links.Observe( line );
 				asciiBindings.ObserveAscii( line );
+				if ( Regex.IsMatch( line, @"^\s*Vertices:" ) )
+				{
+					inVertices = true;
+					vertexValues.Clear();
+				}
+				if ( inVertices )
+				{
+					var start = line.IndexOf( "a:", StringComparison.Ordinal );
+					var slice = start >= 0 ? line[(start + 2)..] : line;
+					var endBrace = slice.IndexOf( '}' );
+					if ( endBrace >= 0 ) slice = slice[..endBrace];
+					if ( start >= 0 || !line.TrimStart().StartsWith( "Vertices:", StringComparison.Ordinal ) )
+					{
+						foreach ( var token in slice.Split( ',' ) )
+							if ( double.TryParse( token.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v ) )
+								vertexValues.Add( v );
+					}
+					if ( endBrace >= 0 || line.Contains( '}' ) )
+					{
+						inVertices = false;
+						result.LocalBounds = UnionBounds( result.LocalBounds, ComputeBounds( vertexValues.ToArray() ) );
+						vertexValues.Clear();
+					}
+				}
 				var unit = Regex.Match( line, "^\\s*(?:P|Property):\\s*\"UnitScaleFactor\".*?,\\s*([-+0-9.eE]+)\\s*$" );
 				if ( unit.Success && double.TryParse( unit.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var centimeters ) && centimeters > 0 && double.IsFinite( centimeters ) ) result.UnitScaleCentimeters = centimeters;
 				var material = Regex.Match( line, "^\\s*Material:\\s*(?:[-0-9]+,\\s*)?\"Material::([^\"]+)\"" );
@@ -252,10 +321,11 @@ public sealed class UnityModel
 		var wide = reader.ReadUInt32() >= 7500;
 		var materialNames = new Dictionary<long, string>();
 		var textureFiles = new Dictionary<long, string>();
+		var geometryBounds = new Dictionary<long, Bounds3D>();
 		var diffuseLinks = new List<(long Texture, long Material)>();
 		var bindings = new UnityFbxBindings();
 		int nodes = 0;
-		void ReadNodes( long limit, bool objects = false, bool connections = false, long textureId = 0, bool settings = false, bool curve = false )
+		void ReadNodes( long limit, bool objects = false, bool connections = false, long textureId = 0, bool settings = false, bool curve = false, long geometryId = 0 )
 		{
 			while ( stream.Position + (wide ? 25 : 13) <= limit )
 			{
@@ -316,6 +386,16 @@ public sealed class UnityModel
 					if ( name == "Material" ) { result.Materials.Add( objectName ); materialNames[id] = objectName; }
 					if ( name == "Model" && typeName == "Mesh" ) result.Meshes.Add( objectName );
 					if ( name == "Texture" ) { stream.Position = children; ReadNodes( end, textureId: id ); }
+					if ( name == "Geometry" && typeName == "Mesh" ) { stream.Position = children; ReadNodes( end, geometryId: id ); }
+				}
+				else if ( geometryId != 0 && name == "Vertices" && properties == 1 )
+				{
+					try
+					{
+						if ( ReadArray() is double[] vertices && ComputeBounds( vertices ) is Bounds3D b )
+							geometryBounds[geometryId] = b;
+					}
+					catch ( InvalidDataException ) { }
 				}
 				// One moving curve is enough to know the take is a real animation; constant curves are export noise.
 				else if ( objects && name == "AnimationCurve" && !result.HasAnimation ) { stream.Position = children; ReadNodes( end, curve: true ); }
@@ -355,6 +435,13 @@ public sealed class UnityModel
 		}
 		ReadNodes( stream.Length, false );
 		bindings.Apply( result, asset.Metadata != null && Regex.IsMatch( UnityImport.ReadText( asset.Metadata ), @"(?m)^\s*preserveHierarchy:\s*1\s*$" ) );
+		foreach ( var (geomId, b) in geometryBounds )
+		{
+			result.LocalBounds = UnionBounds( result.LocalBounds, b );
+			foreach ( var link in bindings.Connections.Where( c => c.Child == geomId ) )
+				if ( bindings.Nodes.TryGetValue( link.Parent, out var owner ) && owner.Mesh )
+					result.MeshLocalBounds[owner.Name] = UnionBounds( result.MeshLocalBounds.GetValueOrDefault( owner.Name ), b );
+		}
 		foreach ( var link in diffuseLinks )
 			if ( materialNames.TryGetValue( link.Material, out var material ) && textureFiles.TryGetValue( link.Texture, out var file ) && !string.IsNullOrEmpty( file ) )
 				result.MaterialAlbedoFiles[material] = file.Replace( '\\', '/' ).Split( '/' ).Last();
