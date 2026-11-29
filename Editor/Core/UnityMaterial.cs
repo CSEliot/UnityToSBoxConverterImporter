@@ -27,6 +27,18 @@ public sealed class UnityMaterial
 		set => defaultShader = string.IsNullOrWhiteSpace( value ) ? "shaders/complex.shader" : value.Trim();
 	}
 
+	/// <summary>
+	/// Shader emitted for materials driven by Unity's Foliage.shadergraph (dual leaf/trunk
+	/// vertex-color split, flat-colour replacement + two-frequency noise, separate trunk colour/opacity).
+	/// Explicit importer-side knob; leaves DefaultShader untouched for all non-foliage materials.
+	/// </summary>
+	static string foliageShader = "shaders/foliage.shader";
+	public static string FoliageShader
+	{
+		get => foliageShader;
+		set => foliageShader = string.IsNullOrWhiteSpace( value ) ? "shaders/foliage.shader" : value.Trim();
+	}
+
 	public Dictionary<string, string> Textures { get; } = new();
 	public Dictionary<string, double> Numbers { get; } = new();
 	public Dictionary<string, double[]> Colors { get; } = new();
@@ -143,6 +155,12 @@ public sealed class UnityMaterial
 	public UnityPipeline Pipeline { get; private set; }
 	/// <summary>True when the material's shader guid resolves to a .shadergraph asset. Keeps Pipeline == Unknown (report-only), while allowing emission-keyword gating.</summary>
 	public bool IsShaderGraph { get; set; }
+	/// <summary>Archive asset path of the resolved .shadergraph (when present).</summary>
+	public string ShaderGraphPath { get; set; }
+	/// <summary>True when this material resolves to Unity's Foliage.shadergraph.</summary>
+	public bool IsFoliageShaderGraph => IsShaderGraph
+		&& !string.IsNullOrEmpty( ShaderGraphPath )
+		&& string.Equals( Path.GetFileName( ShaderGraphPath ), "Foliage.shadergraph", StringComparison.OrdinalIgnoreCase );
 	static readonly Regex GuidPattern = new( @"guid:\s*([a-fA-F0-9]{32})" );
 
 	public static IEnumerable<string> References( string text ) => GuidPattern.Matches( text )
@@ -320,6 +338,9 @@ public sealed class UnityMaterial
 				Channel( "opacity", guid, 3 );
 				if ( channelImages.ContainsKey( "opacity" ) ) break;
 			}
+			// Foliage.shadergraph branches VertexColor.b <= 0.5 to _Trunk_Texture for both BaseColor and Alpha.
+			if ( IsFoliageShaderGraph && Textures.TryGetValue( "_Trunk_Texture", out var trunkGuid ) )
+				Channel( "trunk_opacity", trunkGuid, 3 );
 		}
 		if ( channelImages.Count > 0 ) Warnings.RemoveAll( w => w.StartsWith( "Packed metallic/" ) || w.StartsWith( "Unity terrain mask channels" ) );
 	}
@@ -369,6 +390,7 @@ public sealed class UnityMaterial
 
 	public string ToVmat( Func<string, string> resolve )
 	{
+		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
 		// An untextured transparent Unity material is window glass; s&box draws that with its glass shader.
 		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
 
@@ -515,6 +537,132 @@ public sealed class UnityMaterial
 			foreach ( var (key, value) in values ) text.Append( '	' ).Append( key ).Append( ' ' ).Append( value ).Append( '\n' );
 		}
 		// The material editor writes no trailing newline after the closing brace.
+		return text.Append( '}' ).ToString();
+	}
+
+	/// <summary>
+	/// Emits a .vmat targeting FoliageShader for Unity Foliage.shadergraph materials, preserving
+	/// separate leaf vs. trunk albedo/opacity/normal, flat-colour replacement, and two-frequency colour noise.
+	/// </summary>
+	string FoliageVmat( Func<string, string> resolve )
+	{
+		double[] PickColor( params string[] names )
+		{
+			foreach ( var n in names )
+				if ( Colors.TryGetValue( n, out var c ) && c.Length >= 3 ) return c;
+			return new[] { 1.0, 1.0, 1.0, 1.0 };
+		}
+		string Color3( params string[] names )
+		{
+			var c = PickColor( names );
+			return Quote( $"[{C( c[0] )} {C( c[1] )} {C( c[2] )}]" );
+		}
+		string Vec2( string key, double defX, double defY )
+		{
+			if ( Colors.TryGetValue( key, out var v ) && v.Length >= 2 )
+				return Quote( $"[{F( v[0] )} {F( v[1] )}]" );
+			return Quote( $"[{F( defX )} {F( defY )}]" );
+		}
+
+		var sections = new List<(string Name, List<(string Key, string Value)> Values)>();
+		List<(string, string)> Section( string name )
+		{
+			var values = new List<(string, string)>();
+			sections.Add( (name, values) );
+			return values;
+		}
+		var features = new List<string>();
+		if ( AlphaTest ) features.Add( "F_ALPHA_TEST 1" );
+		if ( Backfaces ) features.Add( "F_RENDER_BACKFACES 1" );
+		if ( Translucent ) features.Add( "F_TRANSLUCENT 1" );
+
+		if ( AlphaTest )
+		{
+			var alpha = Section( "Alpha Test" );
+			alpha.Add( ("g_flAlphaTestReference", Quote( F( AlphaCutoff ) )) );
+			alpha.Add( ("g_flAntiAliasedEdgeStrength", Quote( F( 1 ) )) );
+		}
+
+		var leafColor = Texture( resolve, "_Leaf_Texture" ) ?? Texture( resolve, ColorProperties ) ?? "materials/default/default_color.tga";
+		var leafOpacity = channelImages.GetValueOrDefault( "opacity" );
+		var trunkColor = Texture( resolve, "_Trunk_Texture" ) ?? leafColor;
+		var trunkOpacity = channelImages.GetValueOrDefault( "trunk_opacity" ) ?? (Textures.ContainsKey( "_Trunk_Texture" ) ? null : leafOpacity);
+
+		var color = Section( "Color" );
+		color.Add( ("g_flModelTintAmount", Quote( F( 1 ) )) );
+		color.Add( ("g_vColorTint", Quote( "[1.000000 1.000000 1.000000 1.000000]" )) );
+		color.Add( ("TextureColor", Quote( leafColor )) );
+		if ( leafOpacity != null ) color.Add( ("TextureTranslucency", Quote( leafOpacity )) );
+
+		var leafFlat = Number( "_Leaf_Flat_Color", 0 ) == 1 || Number( "_LeafFlatColourSwitch", 0 ) == 1;
+		var trunkFlat = Number( "_Trunk_Flat_Color_Switch", 0 ) == 1 || Number( "_TrunkFlatColourSwitch", 0 ) == 1;
+		var useNoise = Number( "_Use_Color_Noise", 1 ) != 0;
+		var smallFreq = Number( "_Color_Noise_Small_Freq", Number( "_ColourNoiseSmallScale", 0 ) );
+		var largeFreq = Number( "_Color_Noise_Large_Freq", Number( "_ColourNoiseLargeScale", 0 ) );
+
+		var foliage = Section( "Foliage" );
+		foliage.Add( ("g_bLeafFlatColor", Quote( leafFlat ? "1" : "0" )) );
+		foliage.Add( ("g_bTrunkFlatColor", Quote( trunkFlat ? "1" : "0" )) );
+		foliage.Add( ("g_bUseColorNoise", Quote( useNoise ? "1" : "0" )) );
+		foliage.Add( ("g_flColorNoiseLargeFreq", Quote( F( largeFreq ) )) );
+		foliage.Add( ("g_flColorNoiseSmallFreq", Quote( F( smallFreq ) )) );
+		foliage.Add( ("g_flLeafVertexThreshold", Quote( F( 0.5 ) )) );
+		foliage.Add( ("g_flNoiseWorldScale", Quote( "0.0127" )) );
+		foliage.Add( ("g_vLeafBaseColor", Color3( "_Leaf_Base_Color", "_LeafBaseColour" )) );
+		foliage.Add( ("g_vLeafNoiseColor", Color3( "_Leaf_Noise_Color", "_LeafNoiseColour", "_Leaf_Base_Color", "_LeafBaseColour" )) );
+		foliage.Add( ("g_vLeafNoiseLargeColor", Color3( "_Leaf_Noise_Large_Color", "_LeafNoiseLargeColour", "_Leaf_Base_Color", "_LeafBaseColour" )) );
+		foliage.Add( ("g_vTrunkBaseColor", Color3( "_Trunk_Base_Color", "_TrunkBaseColour" )) );
+		foliage.Add( ("g_vTrunkNoiseColor", Color3( "_Trunk_Noise_Color", "_TrunkNoiseColour", "_Trunk_Base_Color", "_TrunkBaseColour" )) );
+
+		var fog = Section( "Fog" );
+		fog.Add( ("g_bFogEnabled", Quote( "1" )) );
+
+		var leafNormal = Number( "_Enable_Leaf_Normal", 0 ) == 1
+			? (Texture( resolve, "_Leaf_Normal" ) ?? Texture( resolve, NormalProperties ) ?? "materials/default/default_normal.tga")
+			: "materials/default/default_normal.tga";
+		var trunkNormal = Number( "_Enable_Trunk_Normal", 0 ) == 1
+			? (Texture( resolve, "_Trunk_Normal" ) ?? "materials/default/default_normal.tga")
+			: "materials/default/default_normal.tga";
+		var normal = Section( "Normal" );
+		normal.Add( ("g_flNormalMapScaleFactor", Quote( F( Number( "_Leaf_Normal_Strength", Number( "_LeafNormalAmount", 1 ) ) ) )) );
+		normal.Add( ("TextureNormal", Quote( leafNormal )) );
+
+		var leafMetal = Math.Clamp( Number( "_Leaf_Metallic", Number( "_LeafMetallic", 0 ) ), 0, 1 );
+		var trunkMetal = Math.Clamp( Number( "_Trunk_Metallic", Number( "_TrunkMetallic", 0 ) ), 0, 1 );
+		var leafSmooth = Math.Clamp( Number( "_Leaf_Smoothness", Number( "_LeafSmoothness", 0.2 ) ), 0, 1 );
+		var trunkSmooth = Math.Clamp( Number( "_Trunk_Smoothness", Number( "_TrunkSmoothness", 0.2 ) ), 0, 1 );
+		var pbr = Section( "PBR" );
+		pbr.Add( ("g_flAmbientOcclusionDirectDiffuse", Quote( F( 0 ) )) );
+		pbr.Add( ("g_flLeafMetalness", Quote( F( leafMetal ) )) );
+		pbr.Add( ("g_flLeafRoughness", Quote( F( 1 - leafSmooth ) )) );
+		pbr.Add( ("g_flTrunkMetalness", Quote( F( trunkMetal ) )) );
+		pbr.Add( ("g_flTrunkRoughness", Quote( F( 1 - trunkSmooth ) )) );
+		pbr.Add( ("TextureAmbientOcclusion", Quote( Texture( resolve, "_Leaf_Ambient_Occlusion", "_Trunk_Ambient_Occlusion" ) ?? "materials/default/default_ao.tga" )) );
+		pbr.Add( ("TextureRoughness", Quote( "materials/default/default_rough.tga" )) );
+
+		var coords = Section( "Texture Coordinates" );
+		coords.Add( ("g_vLeafOffset", Vec2( "_Leaf_Offset", 0, 0 )) );
+		coords.Add( ("g_vLeafTiling", Vec2( "_Leaf_Tiling", 1, 1 )) );
+		coords.Add( ("g_vTrunkOffset", Vec2( "_Trunk_Offset", 0, 0 )) );
+		coords.Add( ("g_vTrunkTiling", Vec2( "_Trunk_Tiling", 1, 1 )) );
+
+		var trunk = Section( "Trunk" );
+		trunk.Add( ("TextureTrunkColor", Quote( trunkColor )) );
+		trunk.Add( ("TextureTrunkNormal", Quote( trunkNormal )) );
+		if ( trunkOpacity != null ) trunk.Add( ("TextureTrunkTranslucency", Quote( trunkOpacity )) );
+
+		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( FoliageShader ) + "\n" );
+		if ( features.Count > 0 )
+		{
+			text.Append( "\n	//---- Rendering ----\n" );
+			foreach ( var feature in features ) text.Append( "	" ).Append( feature ).Append( '\n' );
+		}
+		foreach ( var (name, values) in sections.OrderBy( s => s.Name, StringComparer.Ordinal ) )
+		{
+			if ( values.Count == 0 ) continue;
+			text.Append( $"\n	//---- {name} ----\n" );
+			foreach ( var (key, value) in values ) text.Append( '	' ).Append( key ).Append( ' ' ).Append( value ).Append( '\n' );
+		}
 		return text.Append( '}' ).ToString();
 	}
 

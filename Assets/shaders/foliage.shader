@@ -1,52 +1,52 @@
-// AI-authored Foliage backup shader - SECONDARY ALTERNATIVE BACKUP.
-// Authored from the BEHAVIOUR of Unity SyntyForest Foliage.shadergraph, not converted from its JSON.
-// There is no shared shader API: Unity URP Shader Graph text is not an s&box shader format.
-// Block structure follows the engine's verified game/core/shaders/foliage.shader + templates/material.shader.
-//
-// Unity behaviours reproduced: alpha clip, leaf base colour, two-frequency colour noise,
-// vertex-colour leaf tint, time-driven wind vertex offset with on/off toggle.
-// Values not recoverable from the Unity source are labelled NEW MAPPING, developer-tweakable and OFF/neutral by default.
-// NOT reproduced (later-task candidates): emission mask, strong-wind/light-wind leaf fade, card billboarding.
-// A compile gate proves COMPILATION, not APPEARANCE. Perceptual sign-off is the Director's.
+// Synty Foliage shader - behaviour port of Unity Synty/PNB_Core/Shaders/Foliage.shadergraph.
+// Separates leaves (vMeshColor.b > g_flLeafVertexThreshold) from trunks (<= threshold),
+// supports flat-colour leaf replacement with two-frequency world-space colour noise,
+// samples separate trunk colour/opacity/normal maps, and keeps Depth(S_MODE_DEPTH) alpha-clip parity.
 
 HEADER
 {
-	Description = "AI-authored Foliage backup (behaviour port of Unity Foliage.shadergraph)";
+	Description = "Synty Foliage shader (leaf/trunk vertex-color split, flat-color + noise, alpha-test)";
 }
 
 FEATURES
 {
-    #include "common/features.hlsl"
-    Feature( F_ALPHA_TEST, 0..1, "Rendering" );
+	#include "common/features.hlsl"
+	Feature( F_ALPHA_TEST, 0..1, "Rendering" );
+	Feature( F_TRANSLUCENT, 0..1, "Rendering" );
 }
 
 MODES
 {
-    Forward();
-    Depth( S_MODE_DEPTH );
+	Forward();
+	Depth( S_MODE_DEPTH );
+	ToolsShadingComplexity( "tools_shading_complexity.shader" );
 }
 
 COMMON
 {
-    #include "common/shared.hlsl"
+	#include "common/shared.hlsl"
+	StaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );
+	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 }
 
 struct VertexInput
 {
-    #include "common/vertexinput.hlsl"
+	#include "common/vertexinput.hlsl"
+	float4 vColor : COLOR0 < Semantic( Color ); >;
 };
 
 struct PixelInput
 {
-    #include "common/pixelinput.hlsl"
+	#include "common/pixelinput.hlsl"
+	float4 vMeshColor : TEXCOORD8;
 };
 
 VS
 {
 	#include "common/vertex.hlsl"
 
-	// NEW MAPPING (exact Unity jitter constants are behaviour-only, not recoverable numbers).
-	// OFF by default: conservative backup, no motion until enabled on a material copy.
+	// NEW MAPPING: optional wind displacement, OFF by default.
 	bool g_bFoliageWindEnabled < UiType( CheckBox ); UiGroup( "Foliage,10/Wind,10" ); Default( 0 ); >;
 	float g_flFoliageWindAmount < Default( 0.0 ); Range( 0.0, 2.0 ); UiGroup( "Foliage,10/Wind,20" ); >;
 	float g_flFoliageWindFreq < Default( 1.0 ); Range( 0.0, 10.0 ); UiGroup( "Foliage,10/Wind,30" ); >;
@@ -56,6 +56,7 @@ VS
 	PixelInput MainVs( VertexInput i )
 	{
 		PixelInput o = ProcessVertex( i );
+		o.vMeshColor = i.vColor;
 
 		if ( g_bFoliageWindEnabled )
 		{
@@ -73,74 +74,184 @@ VS
 
 PS
 {
-	// Order matters: CommonInputs supplies TextureFiltering and the g_t* textures used by Material::From.
-	#include "common/utils/Material.CommonInputs.hlsl"
+	// Leaf inputs (declared before pixel.hlsl so MATERIAL_ALPHA_TEXTURE resolves to g_tColor).
+	CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Leaf,10/10", Default3( 1.0, 1.0, 1.0 ) );
+	CreateInputTexture2D( TextureTranslucency, Linear, 8, "", "_trans", "Leaf,10/20", Default3( 1.0, 1.0, 1.0 ) );
+	CreateInputTexture2D( TextureNormal, Linear, 8, "NormalizeNormals", "_normal", "Leaf,10/30", Default3( 0.5, 0.5, 1.0 ) );
+	CreateInputTexture2D( TextureRoughness, Linear, 8, "", "_rough", "PBR,20/10", Default3( 0.5, 0.5, 0.5 ) );
+	CreateInputTexture2D( TextureMetalness, Linear, 8, "", "_metal", "PBR,20/20", Default( 0.0 ) );
+	CreateInputTexture2D( TextureAmbientOcclusion, Linear, 8, "", "_ao", "PBR,20/30", Default( 1.0 ) );
+
+	// Trunk inputs.
+	CreateInputTexture2D( TextureTrunkColor, Srgb, 8, "", "_color", "Trunk,15/10", Default3( 1.0, 1.0, 1.0 ) );
+	CreateInputTexture2D( TextureTrunkTranslucency, Linear, 8, "", "_trans", "Trunk,15/20", Default3( 1.0, 1.0, 1.0 ) );
+	CreateInputTexture2D( TextureTrunkNormal, Linear, 8, "NormalizeNormals", "_normal", "Trunk,15/30", Default3( 0.5, 0.5, 1.0 ) );
+
+	#if ( S_TRANSLUCENT )
+		Texture2D g_tColor < Channel( RGB, AlphaWeighted( TextureColor, TextureTranslucency ), Srgb ); Channel( A, Box( TextureTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+		Texture2D g_tTrunkColor < Channel( RGB, AlphaWeighted( TextureTrunkColor, TextureTrunkTranslucency ), Srgb ); Channel( A, Box( TextureTrunkTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+	#elif ( S_ALPHA_TEST )
+		Texture2D g_tColor < Channel( RGB, AlphaWeighted( TextureColor, TextureTranslucency ), Srgb ); Channel( A, PreserveCoverage( TextureTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+		Texture2D g_tTrunkColor < Channel( RGB, AlphaWeighted( TextureTrunkColor, TextureTrunkTranslucency ), Srgb ); Channel( A, PreserveCoverage( TextureTrunkTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+	#else
+		Texture2D g_tColor < Channel( RGB, Box( TextureColor ), Srgb ); Channel( A, Box( TextureTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+		Texture2D g_tTrunkColor < Channel( RGB, Box( TextureTrunkColor ), Srgb ); Channel( A, Box( TextureTrunkTranslucency ), Linear ); OutputFormat( BC7 ); SrgbRead( true ); >;
+	#endif
+
+	Texture2D g_tNormal < Channel( RGB, Box( TextureNormal ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+	Texture2D g_tTrunkNormal < Channel( RGB, Box( TextureTrunkNormal ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+	Texture2D g_tRma < Channel( R, Box( TextureRoughness ), Linear ); Channel( G, Box( TextureMetalness ), Linear ); Channel( B, Box( TextureAmbientOcclusion ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
+
+	#define MATERIAL_ALPHA_TEXTURE g_tColor
+	TextureAttribute( LightSim_DiffuseAlbedoTexture, g_tColor );
+	TextureAttribute( RepresentativeTexture, g_tColor );
+	BoolAttribute( DoNotCastShadows, F_DO_NOT_CAST_SHADOWS ? true : false );
+	BoolAttribute( SupportsMappingDimensions, true );
+	BoolAttribute( renderbackfaces, F_RENDER_BACKFACES ? true : false );
+
 	#include "common/pixel.hlsl"
 
-	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+	// Leaf vs Trunk split threshold (Unity Foliage.shadergraph ComparisonNode: VertexColor.b > 0.5).
+	float g_flLeafVertexThreshold < Default( 0.5 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,10/Split,10" ); >;
 
-	// Leaf base colour. Director-confirmed 2026-11-27 05:42: default WHITE so the generated
-	// g_vColorTint (already carried by the target .vmat) drives the look.
-	float4 g_vColorTint < Default4( 1.0, 1.0, 1.0, 1.0 ); UiGroup( "Foliage,20/Color,10" ); >;
-	float g_flModelTintAmount < Default( 1.0 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,20/Color,20" ); >;
-	float3 g_vLeafBaseColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,20/Color,30" ); >;
-	// Unity _Leaf_Flat_Color_Switch (recoverable): 0 = texture, 1 = flat leaf colour.
-	bool g_bFoliageFlatColor < UiType( CheckBox ); UiGroup( "Foliage,20/Color,40" ); Default( 0 ); >;
+	// Leaf colour and noise (Unity _Leaf_Flat_Color, _Leaf_Base_Color, _Leaf_Noise_Color, _Leaf_Noise_Large_Color).
+	bool g_bLeafFlatColor < UiType( CheckBox ); UiGroup( "Foliage,20/Leaf Color,10" ); Default( 0 ); >;
+	float3 g_vLeafBaseColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,20/Leaf Color,20" ); >;
+	float3 g_vLeafNoiseColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,20/Leaf Color,30" ); >;
+	float3 g_vLeafNoiseLargeColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,20/Leaf Color,40" ); >;
 
-	// Unity _Use_Color_Noise + Simple Noise nodes "Color Noise Large Freq" / "Leaf Noise Color".
-	float g_flFoliageUseColorNoise < Default( 1.0 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,30/Noise,10" ); >;
-	float g_flFoliageColorNoiseStrength < Default( 0.0 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,30/Noise,20" ); >; // NEW MAPPING, OFF
-	float g_flFoliageColorNoiseLargeScale < Default( 0.25 ); Range( 0.01, 8.0 ); UiGroup( "Foliage,30/Noise,30" ); >; // NEW MAPPING
-	float g_flFoliageColorNoiseFineScale < Default( 4.0 ); Range( 0.01, 64.0 ); UiGroup( "Foliage,30/Noise,40" ); >; // NEW MAPPING
-	// NEW MAPPING, OFF: UV is the Unity graph domain; world/object noise avoids flat output on palette-UV cards.
-	bool g_bFoliageNoiseWorld < UiType( CheckBox ); UiGroup( "Foliage,30/Noise,50" ); Default( 0 ); >;
+	// Trunk colour and noise (Unity _Trunk_Flat_Color_Switch, _Trunk_Base_Color, _Trunk_Noise_Color).
+	bool g_bTrunkFlatColor < UiType( CheckBox ); UiGroup( "Foliage,25/Trunk Color,10" ); Default( 0 ); >;
+	float3 g_vTrunkBaseColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,25/Trunk Color,20" ); >;
+	float3 g_vTrunkNoiseColor < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Foliage,25/Trunk Color,30" ); >;
 
-	// Unity "Vertex Color" node. s&box vVertexColor also carries ModelRenderer.Tint: NEW MAPPING, OFF.
-	bool g_bFoliageVertexTint < UiType( CheckBox ); UiGroup( "Foliage,40/Vertex,10" ); Default( 0 ); >;
-	float g_flFoliageVertexTintStrength < Default( 0.0 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,40/Vertex,20" ); >; // NEW MAPPING, OFF
+	// Two-frequency world-space colour noise (Unity _Use_Color_Noise, _Color_Noise_Small_Freq, _Color_Noise_Large_Freq).
+	// g_flNoiseWorldScale defaults to 0.5 / 39.3701 (~0.0127) to map s&box inches to Unity Position * 0.5 metres.
+	bool g_bUseColorNoise < UiType( CheckBox ); UiGroup( "Foliage,30/Noise,10" ); Default( 1 ); >;
+	float g_flColorNoiseSmallFreq < Default( 0.0 ); Range( 0.0, 100.0 ); UiGroup( "Foliage,30/Noise,20" ); >;
+	float g_flColorNoiseLargeFreq < Default( 0.0 ); Range( 0.0, 100.0 ); UiGroup( "Foliage,30/Noise,30" ); >;
+	float g_flNoiseWorldScale < Default( 0.0127 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,30/Noise,40" ); >;
 
-	// Alpha clip: engine g_flAlphaTestReference is the cutoff; this bias is a NEW MAPPING, neutral by default.
-	float g_flFoliageAlphaClipBias < Default( 0.0 ); Range( -1.0, 1.0 ); UiGroup( "Foliage,50/Alpha,10" ); >;
+	// Per-region PBR scalars & texture coordinates.
+	float g_flLeafRoughness < Default( 0.8 ); Range( 0.0, 2.0 ); UiGroup( "PBR,20/Leaf,10" ); >;
+	float g_flTrunkRoughness < Default( 0.8 ); Range( 0.0, 2.0 ); UiGroup( "PBR,20/Trunk,10" ); >;
+	float g_flLeafMetalness < Default( 0.0 ); Range( 0.0, 1.0 ); UiGroup( "PBR,20/Leaf,20" ); >;
+	float g_flTrunkMetalness < Default( 0.0 ); Range( 0.0, 1.0 ); UiGroup( "PBR,20/Trunk,20" ); >;
+	float g_flNormalMapScaleFactor < Default( 1.0 ); Range( 0.0, 2.0 ); UiGroup( "PBR,20/Normal,10" ); >;
+	float g_flAmbientOcclusionDirectDiffuse < Default( 0.0 ); Range( 0.0, 1.0 ); UiGroup( "PBR,20/AO,10" ); >;
+
+	float2 g_vLeafTiling < Default2( 1.0, 1.0 ); UiGroup( "Texture Coordinates,40/Leaf,10" ); >;
+	float2 g_vLeafOffset < Default2( 0.0, 0.0 ); UiGroup( "Texture Coordinates,40/Leaf,20" ); >;
+	float2 g_vTrunkTiling < Default2( 1.0, 1.0 ); UiGroup( "Texture Coordinates,40/Trunk,10" ); >;
+	float2 g_vTrunkOffset < Default2( 0.0, 0.0 ); UiGroup( "Texture Coordinates,40/Trunk,20" ); >;
+
+	// Standard material / model tint compatibility.
+	float4 g_vColorTint < UiType( Color ); Default4( 1.0, 1.0, 1.0, 1.0 ); UiGroup( "Color,5/10" ); >;
+	float g_flModelTintAmount < Default( 1.0 ); Range( 0.0, 1.0 ); UiGroup( "Color,5/20" ); >;
+	// .vmat UiType(Color) parameters are serialized in sRGB and not auto-linearized by the engine.
+	bool g_bColorUniformsAreSrgb < UiType( CheckBox ); Default( 1 ); UiGroup( "Color,5/30" ); >;
+
+	float3 FoliageColorToLinear( float3 c )
+	{
+		return g_bColorUniformsAreSrgb ? SrgbGammaToLinear( c ) : c;
+	}
 
 	float FoliageHash21( float2 v )
 	{
-		return frac( sin( dot( v, float2( 127.1, 311.7 ) ) ) * 43758.5453123 );
+		return frac( sin( dot( v, float2( 12.9898, 78.233 ) ) ) * 43758.5453 );
 	}
 
 	float FoliageValueNoise( float2 p )
 	{
 		float2 i = floor( p );
 		float2 f = frac( p );
-		float2 u = f * f * ( 3.0 - 2.0 * f );
-		return lerp( lerp( FoliageHash21( i ), FoliageHash21( i + float2( 1.0, 0.0 ) ), u.x ),
-		             lerp( FoliageHash21( i + float2( 0.0, 1.0 ) ), FoliageHash21( i + float2( 1.0, 1.0 ) ), u.x ), u.y );
+		f = f * f * ( 3.0 - 2.0 * f );
+		float r0 = FoliageHash21( i + float2( 0.0, 0.0 ) );
+		float r1 = FoliageHash21( i + float2( 1.0, 0.0 ) );
+		float r2 = FoliageHash21( i + float2( 0.0, 1.0 ) );
+		float r3 = FoliageHash21( i + float2( 1.0, 1.0 ) );
+		return lerp( lerp( r0, r1, f.x ), lerp( r2, r3, f.x ), f.y );
+	}
+
+	// Unity ShaderGraph SimpleNoise (3 octaves) + Contrast(midpoint = pow(0.5, 2.2)).
+	float FoliageSimpleNoise( float2 uv, float scale )
+	{
+		float flOut = 0.0;
+		flOut += FoliageValueNoise( uv * ( scale / 1.0 ) ) * 0.125;
+		flOut += FoliageValueNoise( uv * ( scale / 2.0 ) ) * 0.250;
+		flOut += FoliageValueNoise( uv * ( scale / 4.0 ) ) * 0.500;
+		return flOut;
+	}
+
+	float FoliageContrast( float v, float contrast )
+	{
+		const float flMidpoint = 0.21763764;
+		return saturate( ( v - flMidpoint ) * contrast + flMidpoint );
 	}
 
 	float4 MainPs( PixelInput i ) : SV_Target0
 	{
-		Material m = Material::From( i );
+		Material m = Material::Init( i );
 
-		// Leaf base colour, then the flat-colour switch (Unity _Leaf_Flat_Color_Switch).
-		if ( g_bFoliageFlatColor )
-			m.Albedo = g_vLeafBaseColor;
+		bool bIsLeaf = i.vMeshColor.b > g_flLeafVertexThreshold;
+		float2 vNoiseUv = m.WorldPosition.xy * g_flNoiseWorldScale;
+		float flSmall = FoliageContrast( FoliageSimpleNoise( vNoiseUv, g_flColorNoiseSmallFreq ), 2.0 );
+		float flLarge = FoliageContrast( FoliageSimpleNoise( vNoiseUv, g_flColorNoiseLargeFreq ), 4.0 );
+
+		float3 vAlbedo;
+		float flOpacity;
+		float3 vNormalTs;
+
+		if ( bIsLeaf )
+		{
+			float2 vUv = i.vTextureCoords.xy * g_vLeafTiling + g_vLeafOffset;
+			float4 vTex = g_tColor.Sample( g_sAniso, vUv );
+			float3 vLeafBase = FoliageColorToLinear( g_vLeafBaseColor );
+			float3 vLeafNoise = FoliageColorToLinear( g_vLeafNoiseColor );
+			float3 vLeafLarge = FoliageColorToLinear( g_vLeafNoiseLargeColor );
+			float3 vNoiseCol = lerp( lerp( vLeafNoise, vLeafBase, flSmall ), vLeafLarge, flLarge );
+
+			if ( g_bLeafFlatColor )
+				vAlbedo = g_bUseColorNoise ? vNoiseCol : vLeafBase;
+			else
+				vAlbedo = g_bUseColorNoise ? ( vTex.rgb * vNoiseCol ) : vTex.rgb;
+
+			flOpacity = vTex.a;
+			vNormalTs = DecodeNormal( g_tNormal.Sample( g_sAniso, vUv ).xyz );
+			m.Roughness = g_tRma.Sample( g_sAniso, vUv ).r * g_flLeafRoughness;
+			m.Metalness = g_flLeafMetalness;
+		}
 		else
-			m.Albedo *= g_vLeafBaseColor;
-		m.Albedo *= lerp( float3( 1.0, 1.0, 1.0 ), g_vColorTint.rgb, g_flModelTintAmount );
+		{
+			float2 vUv = i.vTextureCoords.xy * g_vTrunkTiling + g_vTrunkOffset;
+			float4 vTex = g_tTrunkColor.Sample( g_sAniso, vUv );
+			float3 vTrunkBase = FoliageColorToLinear( g_vTrunkBaseColor );
+			float3 vTrunkNoise = FoliageColorToLinear( g_vTrunkNoiseColor );
+			float3 vNoiseCol = lerp( vTrunkNoise, vTrunkBase, flSmall );
 
-		// Two-frequency colour noise (Unity Simple Noise: Color Noise Large Freq + Leaf Noise Color).
-		float2 vNoiseCoord = lerp( m.TextureCoords.xy, m.WorldPosition.xz, g_bFoliageNoiseWorld ? 1.0 : 0.0 );
-		float flLarge = FoliageValueNoise( vNoiseCoord * g_flFoliageColorNoiseLargeScale );
-		float flFine = FoliageValueNoise( vNoiseCoord * g_flFoliageColorNoiseFineScale + float2( 17.0, 31.0 ) );
-		float flNoise = lerp( flLarge, flFine, 0.5 ) * 2.0 - 1.0;
-		float3 vNoiseTint = float3( saturate( 1.0 + flNoise ), saturate( 1.0 + flNoise ), saturate( 1.0 + flNoise ) );
-		m.Albedo *= lerp( float3( 1.0, 1.0, 1.0 ), vNoiseTint, g_flFoliageColorNoiseStrength * g_flFoliageUseColorNoise );
+			if ( g_bTrunkFlatColor )
+				vAlbedo = vNoiseCol;
+			else
+				vAlbedo = g_bUseColorNoise ? ( vTex.rgb * vNoiseCol ) : vTex.rgb;
 
-		// Vertex-colour leaf tint (NEW MAPPING, OFF by default).
-		if ( g_bFoliageVertexTint )
-			m.Albedo *= lerp( float3( 1.0, 1.0, 1.0 ), i.vVertexColor.rgb, g_flFoliageVertexTintStrength );
+			flOpacity = vTex.a;
+			vNormalTs = DecodeNormal( g_tTrunkNormal.Sample( g_sAniso, vUv ).xyz );
+			m.Roughness = g_tRma.Sample( g_sAniso, vUv ).r * g_flTrunkRoughness;
+			m.Metalness = g_flTrunkMetalness;
+		}
 
-		// Alpha clip bias (NEW MAPPING, neutral). Shade() clips at g_flAlphaTestReference via alpha-to-coverage.
-		m.Opacity = saturate( m.Opacity + g_flFoliageAlphaClipBias );
+		vNormalTs.xy *= g_flNormalMapScaleFactor;
+		m.Normal = TransformNormal( normalize( vNormalTs ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+
+		#if ( S_RENDER_BACKFACES )
+			if ( !i.face )
+				m.Normal = -m.Normal;
+		#endif
+
+		float3 vMaterialTint = FoliageColorToLinear( g_vColorTint.rgb );
+		m.Albedo = vAlbedo * lerp( float3( 1.0, 1.0, 1.0 ), vMaterialTint * i.vVertexColor.rgb, g_flModelTintAmount );
+		m.Opacity = flOpacity;
+		m.AmbientOcclusion = lerp( 1.0, g_tRma.Sample( g_sAniso, i.vTextureCoords.xy ).b, 1.0 - g_flAmbientOcclusionDirectDiffuse );
 
 		return ShadingModelStandard::Shade( m );
 	}

@@ -322,7 +322,10 @@ public static class UnityImport
 					{
 						var material = UnityMaterial.Parse( ReadText( asset.Source ) );
 						if ( !string.IsNullOrEmpty( material.ShaderGuid ) && shaderGraphGuids.Contains( material.ShaderGuid ) )
+						{
 							material.IsShaderGraph = true;
+							material.ShaderGraphPath = shaderGraphAssetPaths.GetValueOrDefault( material.ShaderGuid );
+						}
 						if ( material.ShaderGuid != null && shaders.TryGetValue( material.ShaderGuid, out var shader ) )
 						{
 							if ( !shaderText.TryGetValue( shader.Guid, out var source ) ) shaderText[shader.Guid] = source = ReadText( shader.Source );
