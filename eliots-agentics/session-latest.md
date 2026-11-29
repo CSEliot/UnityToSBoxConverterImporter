@@ -23,3 +23,9 @@ P0c: ONE canonical Unity build: 6000.7.0b10 (rev 4f3c1c5c4346) / URP 17.7.0, for
 
 ## Task Master Notes
 
+## 2026-11-29 15:27 - Task 42 Dev Loop & Import Error Outputs
+- `dev_loop.py full --execute` (`scratch/task42-loop`) passed cleanly on `/Dev/` `sbox-dev`: `assets=1931 converted=1656 files=3006`, `issues: unresolved=50 warnings=141 info=10105` (`ambiguous-material:12, lod-card-unresolved:7, missing-texture:13, prefab-material-assignment:1, unassigned-material:17`), `verify_output.py` `checked 1630 files, 0 problems`, Dev compile `1433 *_c / 0 Errors / 0 Warnings`, `sbox-dev.log` `0` water errors/warnings.
+- Disposition vs `task40-loop-r2` baseline: **NO REGRESSION** (`+0` unresolved, `+0` warnings, `+3` info/files explained by 3 companion `*.water.vmat` assets).
+- Visual verification (`shot-01`..`shot-04`): Central Pond and Left Pond `Sandbox.WaterBody` volumes render translucent, reflective water showing submerged stones and sunlight reflection cleanly; sloped rivers remain scoped to Task 43.
+
+

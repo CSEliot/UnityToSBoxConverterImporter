@@ -1,0 +1,4 @@
+## 2026-11-29 14:19 - Task 40 Dev Loop & Import Error Outputs
+- `dev_loop.py full --execute` (round 2, `scratch/task40-loop-r2`) passed cleanly on `/Dev/` `sbox-dev`: `assets=1931 converted=1656 files=3003`, `issues: unresolved=50 warnings=141 info=10102` (`ambiguous-material:12, lod-card-unresolved:7, missing-texture:13, prefab-material-assignment:1, unassigned-material:17`), `verify_output.py` `checked 1627 files, 0 problems`, Dev compile `1954 *_c / 0 Errors / 0 Warnings`.
+- Disposition vs `d38db2f` baseline: **NO REGRESSION** (`+0` unresolved, `+0` warnings, `+0` info, no new error categories).
+- Visual verification (`shot-01`..`shot-04`): adding `SrgbGammaToLinear` (`g_bColorUniformsAreSrgb`) resolved washed-out foliage/grass; birch grove renders warm autumn orange/gold with white/black birch bark, island tree renders yellow-green with brown bark, and Meadow oak trees render solid brown trunks cleanly.
