@@ -311,8 +311,14 @@ public sealed class ShaderGraphEmitContext
 			boundOutputs[( node.Id, outputs[i].SlotId )] = Swizzle( temp, outputs[i].OutputName, i );
 	}
 
-	static string Swizzle( string temp, string name, int position )
+	/// <summary>
+	/// Multi-letter swizzles are valid only on vector temps. A stub (or any scalar-typed node) can
+	/// carry vector-named output slots, so keep the scalar expression instead of emitting invalid
+	/// `.xyz` on a `float` — the consumer broadcasts it naturally.
+	/// </summary>
+	string Swizzle( string temp, string name, int position )
 	{
+		if ( WidthOf( temp ) <= 1 ) return temp;
 		var spelling = ( name ?? string.Empty ).Trim();
 		// Whole-vector outputs are the temp itself; accept any case serialization.
 		if ( spelling.Length == 0 || string.Equals( spelling, "RGBA", StringComparison.OrdinalIgnoreCase )
@@ -373,6 +379,19 @@ public sealed class ShaderGraphEmitContext
 	public string VectorLiteral( GraphNode node, params int[] slotIds )
 	{
 		var parts = slotIds.Select( id => SlotValue( node, id ) );
+		return $"float{slotIds.Length}( {string.Join( ", ", parts )} )";
+	}
+
+	/// <summary>True when a slot has an incoming edge, so a literal template must not ignore it.</summary>
+	public bool HasInputEdge( GraphNode node, int slotId ) =>
+		node != null && model.Edges.Any( e => e.ToNode == node.Id && e.ToSlot == slotId );
+
+	/// <summary>Constant-vector node: connected components use their upstream expression, literals otherwise.</summary>
+	public string VectorInput( GraphNode node, params int[] slotIds )
+	{
+		var parts = slotIds.Select( id => HasInputEdge( node, id )
+			? Input( node, new SlotId( id ) )
+			: SlotValue( node, id ) );
 		return $"float{slotIds.Length}( {string.Join( ", ", parts )} )";
 	}
 

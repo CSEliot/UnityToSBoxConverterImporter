@@ -1,0 +1,100 @@
+[
+  {
+    "Name": "g_flOceanWaveSpeed",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,10",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flOceanWaveSpeed \u003C UiGroup( \u0022ShaderGraph,10\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flOceanWaveGradient",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,20",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flOceanWaveGradient \u003C UiGroup( \u0022ShaderGraph,20\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flOceanWaveHeight",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,30",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flOceanWaveHeight \u003C UiGroup( \u0022ShaderGraph,30\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flOceanWaveFrequency",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,40",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flOceanWaveFrequency \u003C UiGroup( \u0022ShaderGraph,40\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_vWindDirection",
+    "HlslType": "float3",
+    "UiType": "",
+    "Group": "ShaderGraph,50",
+    "DefaultComponents": [
+      0,
+      0,
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float3 g_vWindDirection \u003C UiGroup( \u0022ShaderGraph,50\u0022 ); Default3( 0.000000, 0.000000, 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flGaleStrength",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,60",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flGaleStrength \u003C UiGroup( \u0022ShaderGraph,60\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flWaveNoiseScale",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,70",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flWaveNoiseScale \u003C UiGroup( \u0022ShaderGraph,70\u0022 ); Default( 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_flWaveNoiseAmount",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,80",
+    "DefaultComponents": [
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flWaveNoiseAmount \u003C UiGroup( \u0022ShaderGraph,80\u0022 ); Default( 0.000000 ); \u003E;"
+  }
+]

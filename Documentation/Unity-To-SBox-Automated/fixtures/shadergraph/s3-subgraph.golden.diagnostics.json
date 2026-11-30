@@ -1,0 +1,26 @@
+[
+  {
+    "Code": "sg-unsupported-node",
+    "NodeId": "c3000000000000000000000000000009_dadf1d48cd0e4e84a64d8dd75ab6b803",
+    "NodeType": "CombineNode",
+    "Message": "Node type \u0027CombineNode\u0027 is not supported at S1; a stub value was emitted."
+  },
+  {
+    "Code": "sg-unsupported-node",
+    "NodeId": "c3000000000000000000000000000009_b1309a543e34455d86d7b859583f92df",
+    "NodeType": "ClampNode",
+    "Message": "Node type \u0027ClampNode\u0027 is not supported at S1; a stub value was emitted."
+  },
+  {
+    "Code": "sg-unsupported-node",
+    "NodeId": "c3000000000000000000000000000006",
+    "NodeType": "PropertyNode",
+    "Message": "Pipeline/script global \u0027_GaleStrength\u0027 cannot be reconstructed from the graph; an opaque uniform was emitted."
+  },
+  {
+    "Code": "sg-unsupported-node",
+    "NodeId": "c3000000000000000000000000000009_70777377362441bebdd8db5545acbc8e",
+    "NodeType": "SampleGradient",
+    "Message": "Node type \u0027SampleGradient\u0027 is not supported at S1; a stub value was emitted."
+  }
+]

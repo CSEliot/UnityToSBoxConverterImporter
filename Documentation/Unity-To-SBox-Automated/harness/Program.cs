@@ -236,7 +236,8 @@ internal static class Program
 	private static int RunShaderGraph( Invocation cmd )
 	{
 		var text = File.ReadAllText( cmd.ShaderGraph );
-		var converted = UnityShaderGraphConverter.Convert( text, Path.GetFileName( cmd.ShaderGraph ) );
+		var resolver = cmd.SubgraphDirectory == null ? null : new ShaderGraphSubgraphResolver( cmd.SubgraphDirectory );
+		var converted = UnityShaderGraphConverter.Convert( text, Path.GetFileName( cmd.ShaderGraph ), resolver );
 		var name = Path.GetFileNameWithoutExtension( cmd.ShaderGraph );
 		var encoder = new UTF8Encoding( false );
 		// A parse-error conversion must never leave a generated shader on disk.
@@ -250,6 +251,9 @@ internal static class Program
 		File.WriteAllText( Path.Combine( cmd.Assets, name + ".manifest.json" ), manifest, encoder );
 		Console.WriteLine( converted.ShaderText );
 		Console.WriteLine( diagnostics );
+		// Only non-zero inlining adds a line: graph-free s1/s2 stdout stays byte-identical.
+		if ( converted.InlinedSubgraphCount > 0 )
+			Console.WriteLine( $"inlined subgraphs: {converted.InlinedSubgraphCount.ToString( CultureInfo.InvariantCulture )}" );
 		return 0;
 	}
 
@@ -294,7 +298,7 @@ internal static class Program
 		Console.WriteLine( "  --folders A,B            Import only these immediate Assets/ subfolders (non-interactive; '*' = all)" );
 		Console.WriteLine( "  -h, --human              Human-Readable output: reduced verbosity (NOT help)" );
 		Console.WriteLine( "  --shadergraph <file>     Convert a Unity .shadergraph to VFX .shader (S1; <outDir> is the 2nd positional)" );
-		Console.WriteLine( "  --subgraphs <dir>        Reserved for subgraph resolution (accepted, unused at S1)" );
+		Console.WriteLine( "  --subgraphs <dir>        Resolve *.shadersubgraph GUIDs under <dir> and inline them" );
 		Console.WriteLine( "  --help                   Show this help" );
 		Console.WriteLine();
 		Console.WriteLine( "Output is verbose by default; -h/--human prints counts plus a compact issue digest." );

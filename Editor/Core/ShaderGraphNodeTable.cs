@@ -17,15 +17,16 @@ public static class ShaderGraphNodeTable
 	{
 		// S1 rows (byte-compatible with s1.shadergraph).
 		["PropertyNode"] = ( context, node ) => context.PropertyExpression( node ),
-		["Vector1Node"] = ( context, node ) => context.Literal( node, 1 ),
+		["Vector1Node"] = ( context, node ) => context.HasInputEdge( node, 1 )
+			? context.Input( node, new SlotId( 1 ) ) : context.Literal( node, 1 ),
 		["MultiplyNode"] = ( context, node ) => $"{context.Input( node, new SlotId( 0 ) )} * {context.Input( node, new SlotId( 1 ) )}",
 		["AddNode"] = ( context, node ) => $"{context.Input( node, new SlotId( 0 ) )} + {context.Input( node, new SlotId( 1 ) )}",
 		["BlockNode"] = ( context, node ) => context.Input( node, new SlotId( 0 ) ),
 
 		// S2b: pure pass-through and property/constant family.
 		["RedirectNodeData"] = ( context, node ) => context.Input( node, new SlotId( 0 ) ),
-		["Vector2Node"] = ( context, node ) => context.VectorLiteral( node, 1, 2 ),
-		["Vector3Node"] = ( context, node ) => context.VectorLiteral( node, 1, 2, 3 ),
+		["Vector2Node"] = ( context, node ) => context.VectorInput( node, 1, 2 ),
+		["Vector3Node"] = ( context, node ) => context.VectorInput( node, 1, 2, 3 ),
 		["ColorNode"] = ( context, node ) => context.ColorLiteral( node ),
 
 		// S2b: scalar/vector math.
