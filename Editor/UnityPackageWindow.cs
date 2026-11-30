@@ -280,7 +280,7 @@ public sealed class UnityPackageWindow : Widget
 				tree.Load( archive.Assets );
 			}
 			merge = await Task.Run( () => ImportMergePlan.Create( confirmedPlan, assets, token ) );
-			await Task.Run( () => merge.Prepare( new ProgressSink( this, 0.15, 0.55 ), token, extractChannels: TextureChannels.ExtractBatch ) );
+			await Task.Run( () => merge.Prepare( new ProgressSink( this, 0.15, 0.55 ), token, extractChannels: TextureChannels.ExtractBatch, resizeNpot: TextureChannels.ResizeNpotBatch ) );
 			latestProgress = new( 0.7, "Review import files…", "Waiting for confirmation" );
 			await ImportConflictWindow.Review( "Review import files", merge.Destination, merge.Outputs, token );
 			result = await Task.Run( () => merge.Commit( new ProgressSink( this, 0.7, 0.1, "Writing files" ), token ) );

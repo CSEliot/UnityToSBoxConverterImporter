@@ -29,6 +29,8 @@ public record ImportResult( string Directory, int AssetCount, int ConvertedCount
 	public string[] ChangedFiles { get; init; } = Array.Empty<string>();
 	public string[] Information { get; init; } = Array.Empty<string>();
 }
+/// <summary>A staged PNG that needs in-place POT resizing; Path names the staged .iup file.</summary>
+public sealed record NpotTextureRequest( string Path, int Width, int Height );
 public record TextureChannelRequest( string Source, string Destination, int Channel, double Scale, bool Invert );
 public delegate void ExtractTextureChannels( IReadOnlyList<TextureChannelRequest> requests, CancellationToken cancel );
 public delegate byte[] ExtractTextureChannel( string source, int channel, double scale, bool invert, CancellationToken cancel );
@@ -36,6 +38,47 @@ public delegate byte[] ExtractTextureChannel( string source, int channel, double
 public static class UnityImport
 {
 	public static bool NeedsTextureResource( string path ) => Path.GetExtension( path ).ToLowerInvariant() is ".exr" or ".psd" or ".tif" or ".tiff";
+
+	/// <summary>
+	/// Reads the PNG signature and IHDR width/height as big-endian integers. Returns null for any
+	/// file that is not a complete PNG header, so unrecognized inputs are left byte-identical.
+	/// </summary>
+	internal static (int Width, int Height)? PngDimensions( string path )
+	{
+		try
+		{
+			using var input = File.OpenRead( path );
+			var header = new byte[24];
+			var read = 0;
+			while ( read < header.Length )
+			{
+				var count = input.Read( header, read, header.Length - read );
+				if ( count == 0 ) return null;
+				read += count;
+			}
+			if ( header[0] != 0x89 || header[1] != 'P' || header[2] != 'N' || header[3] != 'G' ||
+				 header[4] != 0x0D || header[5] != 0x0A || header[6] != 0x1A || header[7] != 0x0A ||
+				 header[8] != 0 || header[9] != 0 || header[10] != 0 || header[11] != 13 ||
+				 header[12] != 'I' || header[13] != 'H' || header[14] != 'D' || header[15] != 'R' ) return null;
+			static uint Be32( byte[] bytes, int offset ) => (uint)(bytes[offset] << 24 | bytes[offset + 1] << 16 | bytes[offset + 2] << 8 | bytes[offset + 3]);
+			var width = Be32( header, 16 );
+			var height = Be32( header, 20 );
+			if ( width == 0 || height == 0 || width > int.MaxValue || height > int.MaxValue ) return null;
+			return ((int)width, (int)height);
+		}
+		catch ( IOException ) { return null; }
+		catch ( UnauthorizedAccessException ) { return null; }
+	}
+
+	static bool IsPowerOfTwo( int value ) => value > 0 && (value & (value - 1)) == 0;
+
+	static int NextPowerOfTwo( int value )
+	{
+		var result = 1;
+		while ( result < value ) result <<= 1;
+		return result;
+	}
+
 	public static bool IsEnabled( UnityAsset asset, ImportOptions options ) => asset.Kind switch
 	{
 		UnityAssetKind.Material or UnityAssetKind.Texture => options.Materials,
@@ -107,14 +150,16 @@ public static class UnityImport
 	}
 
 	public static ImportResult Run( UnityArchive archive, string assetsDirectory, ImportOptions options,
-		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel = null, ExtractTextureChannels extractChannels = null )
-		=> Run( ImportCatalog.Read( archive, cancel ).CreatePlan( options ), assetsDirectory, progress, cancel, extractChannel, extractChannels );
+		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel = null, ExtractTextureChannels extractChannels = null,
+		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
+		=> Run( ImportCatalog.Read( archive, cancel ).CreatePlan( options ), assetsDirectory, progress, cancel, extractChannel, extractChannels, resizeNpot );
 
 	public static ImportResult Run( ImportPlan plan, string assetsDirectory,
-		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel = null, ExtractTextureChannels extractChannels = null )
+		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel = null, ExtractTextureChannels extractChannels = null,
+		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
 	{
 		using var merge = ImportMergePlan.Create( plan, assetsDirectory, cancel );
-		merge.Prepare( progress, cancel, extractChannel, extractChannels );
+		merge.Prepare( progress, cancel, extractChannel, extractChannels, resizeNpot );
 		var result = merge.Commit( progress, cancel );
 		merge.Dispose();
 		return result with { Warnings = result.Warnings.Concat( merge.CleanupWarnings ).Distinct().ToArray() };
@@ -129,7 +174,8 @@ public static class UnityImport
 	}
 
 	internal static ImportResult PrepareFiles( ImportPlan plan, string stageDirectory, string destination,
-		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel, ExtractTextureChannels extractChannels = null )
+		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel, ExtractTextureChannels extractChannels = null,
+		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
 	{
 		cancel.ThrowIfCancellationRequested();
 		var archive = plan.Archive;
@@ -160,6 +206,7 @@ public static class UnityImport
 		// Several scenes can resolve the same HDRI sky profile; its generated sky .vmat goes out once.
 		var skyMaterials = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var generatedChannels = new Dictionary<string, string>();
+		var generatedChannelPaths = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 		var channelRequests = new List<TextureChannelRequest>();
 		var channelTimer = new System.Diagnostics.Stopwatch();
 		var shaders = archive.Assets.Where( a => a.Path.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ).ToDictionary( a => a.Guid, StringComparer.OrdinalIgnoreCase );
@@ -186,7 +233,7 @@ public static class UnityImport
 		// Task 38, NEW MAPPING source data: a Unity !u!205 LODGroup authors screenRelativeHeight
 		// and m_Size. Parse them once for the whole import, keyed by the FBX guid referenced by
 		// the prefab (preferring a prefab named after the model). Models with no LODGroup fall back
-		// to UnityLod.SwitchDistance (0/50m step scaled by WorldUnitsPerMetre).
+		// to UnityLod.SwitchDistance (engine 0/50 step, no unit conversion).
 		var lodModels = selected.Where( a => a.Kind == UnityAssetKind.Model ).ToArray();
 		var lodModelGuids = lodModels.Select( a => a.Guid ).ToHashSet( StringComparer.OrdinalIgnoreCase );
 		var lodModelPaths = lodModels.ToDictionary( a => a.Guid, a => a.Path, StringComparer.OrdinalIgnoreCase );
@@ -362,6 +409,9 @@ public static class UnityImport
 									var derived = generatedFiles.Add( source.Path, purpose, ".png" );
 									generated = derived.Reference;
 									var output = derived.File;
+									// Remember the relative name GeneratedAssetFiles.Complete will give this file, so
+									// an NPOT channel can get its sidecar before Complete assigns final names.
+									generatedChannelPaths[output] = Path.ChangeExtension( source.Path, null ) + "_iup_" + purpose + ".png";
 									if ( extractChannels != null ) channelRequests.Add( new( source.Source, output, channel, scale, invert ) );
 									else File.WriteAllBytes( output, extractChannel( source.Source, channel, scale, invert, cancel ) );
 									generatedChannels[key] = generated;
@@ -961,6 +1011,36 @@ public static class UnityImport
 			channelTimer.Start();
 			if ( channelRequests.Count > 0 ) extractChannels( channelRequests, cancel );
 			channelTimer.Stop();
+			// The engine's alpha-weighted mip generator rejects NPOT sources. Resize every staged PNG
+			// in place to the next power of two, including derived channels bound as TextureTranslucency.
+			var npot = new List<(string Relative, NpotTextureRequest Request, int Width, int Height)>();
+			foreach ( var relative in files )
+			{
+				if ( !relative.EndsWith( ".png", StringComparison.OrdinalIgnoreCase ) ) continue;
+				var staged = Path.Combine( stage, relative + ".iup" );
+				if ( PngDimensions( staged ) is not { } size || (IsPowerOfTwo( size.Width ) && IsPowerOfTwo( size.Height )) ) continue;
+				npot.Add( (DocumentPath( prefix + relative ), new( staged, NextPowerOfTwo( size.Width ), NextPowerOfTwo( size.Height ) ), size.Width, size.Height ) );
+			}
+			foreach ( var request in channelRequests )
+			{
+				if ( PngDimensions( request.Destination ) is not { } size || (IsPowerOfTwo( size.Width ) && IsPowerOfTwo( size.Height )) ) continue;
+				var relative = generatedChannelPaths.TryGetValue( request.Destination, out var name ) ? name : Path.GetFileName( request.Destination );
+				npot.Add( (DocumentPath( prefix + relative ), new( request.Destination, NextPowerOfTwo( size.Width ), NextPowerOfTwo( size.Height ) ), size.Width, size.Height ) );
+			}
+			if ( npot.Count > 0 )
+			{
+				if ( resizeNpot == null )
+					warnings.Add( $"npot-texture-unresized: {npot.Count} staged PNG(s) are not power-of-two and no resize callback was supplied: {string.Join( "; ", npot.Take( 5 ).Select( n => n.Relative ) )}." );
+				else
+				{
+					resizeNpot( npot.Select( n => n.Request ).ToArray(), cancel );
+					foreach ( var (relative, request, width, height) in npot )
+					{
+						information.Add( $"{relative}: {width}x{height} resized to {request.Width}x{request.Height} so the engine's alpha-weighted mip generator accepts it." );
+						conversions++;
+					}
+				}
+			}
 			progress?.Report( new( 0.95, "Choosing generated filenames…", "Naming generated files" ) );
 			generatedFiles.Complete( Output, cancel );
 			foreach ( var document in documents )
@@ -1222,7 +1302,7 @@ public static class UnityImport
 	/// <summary>
 	/// The LODGroupList node: one LODGroup per level. switch_threshold comes from the Unity
 	/// LODGroup's screenRelativeHeight/m_Size when present (a labelled NEW MAPPING), otherwise
-	/// from UnityLod's WorldUnitsPerMetre-scaled 0/50m fallback step. Serialized shape from
+	/// from UnityLod's 0/50 fallback step (ModelDoc threshold units, no unit conversion). Serialized shape from
 	/// engine/Definitions/modeldoc/ModelDocApp.def:296-299 and citizen_lodgrouplist.vmdl_prefab:9-73.
 	/// </summary>
 	static string LodGroupList( IEnumerable<IGrouping<int, string>> levels, double[] heights, double size )
@@ -1251,7 +1331,7 @@ public static class UnityImport
 	{
 		const string indent = "							";
 		// Unity LODGroup heights, when present, give switch distances as a labelled NEW mapping;
-		// otherwise UnityLod.SwitchDistance maps mesh-name digits using SwitchDistanceStep * WorldUnitsPerMetre.
+		// otherwise UnityLod.SwitchDistance maps mesh-name digits using SwitchDistanceStep.
 		var levels = meshes.Where( m => UnityLod.Level( m ) is not null )
 			.GroupBy( m => UnityLod.Level( m ).Value ).OrderBy( g => g.Key ).ToArray();
 		var lodGroups = bodyGroups.Count == 0 && levels.Length > 1 ? LodGroupList( levels, lodHeights, lodSize ) : "";

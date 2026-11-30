@@ -19,21 +19,11 @@ public static class UnityLod
 	public static double FirstSwitchDistance { get; set; } = 0.0;
 
 	/// <summary>
-	/// NEW MAPPING: metres added per LOD level (converted to s&amp;box world units below).
-	/// ModelDoc's default helper uses a 50-unit step; here 50.0 metres scales via WorldUnitsPerMetre.
+	/// NEW MAPPING: metres added per LOD level.
+	/// ModelDoc's own helper uses SetSwitchThreshold( nLod * 50.0f ) (engine/Definitions/modeldoc/ModelDocApp.def),
+	/// so this reproduces the engine's 0/50 step without any unit conversion.
 	/// </summary>
 	public static double SwitchDistanceStep { get; set; } = 50.0;
-
-	/// <summary>
-	/// UNIT CONVERSION: s&amp;box world units are inches (1 unit = 1 inch) while Unity LODGroup m_Size
-	/// and the screen-coverage distance derived from it are in METRES. Emitting the metre value
-	/// straight into switch_threshold made every LOD switch 39.37x too close. Defaults to
-	/// UnityPrefabExport.UnitsPerMetre (39.37) for consistency with models, prefabs, scenes, and terrain.
-	/// </summary>
-	public static double WorldUnitsPerMetre { get; set; } = UnityPrefabExport.UnitsPerMetre;
-
-	static double SafeUnitsPerMetre => double.IsFinite( WorldUnitsPerMetre ) && WorldUnitsPerMetre > 0
-		? WorldUnitsPerMetre : UnityPrefabExport.UnitsPerMetre;
 
 	/// <summary>
 	/// NEW MAPPING: vertical camera field of view in degrees used to turn Unity's
@@ -59,14 +49,21 @@ public static class UnityLod
 	/// <summary>The mesh stem before a numeric LOD suffix, shared by every level of one logical object.</summary>
 	public static string Base( string mesh ) => BasePattern.Replace( mesh ?? "", "" );
 
-	/// <summary>The switch_threshold serialized into the LODGroup for a level, in s&amp;box world units.</summary>
+	/// <summary>
+	/// The switch_threshold serialized into the LODGroup for a level.
+	/// This is NOT a world distance in inches or metres: ModelDoc's LOD selector treats it as
+	/// the numerator of a screen-size metric - LOD k is active while
+	/// switch_threshold[k] * instanceScale &lt; 50 / pixel width of a radius-0.5 sphere at the
+	/// object's centre. Stock assets use 5/20/40/70, which behave like metres at 1080p and 50 deg
+	/// vertical FOV, so a Unity-derived metre distance is emitted unchanged.
+	/// </summary>
 	public static double SwitchDistance( int level )
 	{
 		var safeLevel = Math.Max( 0, level );
 		var first = double.IsFinite( FirstSwitchDistance ) && FirstSwitchDistance >= 0 ? FirstSwitchDistance : 0.0;
 		var step = double.IsFinite( SwitchDistanceStep ) && SwitchDistanceStep > 0 ? SwitchDistanceStep : 50.0;
-		var distance = (first + safeLevel * step) * SafeUnitsPerMetre;
-		return double.IsFinite( distance ) && distance >= 0 ? distance : safeLevel * 50.0 * UnityPrefabExport.UnitsPerMetre;
+		var distance = first + safeLevel * step;
+		return double.IsFinite( distance ) && distance >= 0 ? distance : safeLevel * 50.0;
 	}
 
 	/// <summary>
@@ -76,7 +73,8 @@ public static class UnityLod
 	/// inflated every distance by the pixel height. The global multiplier is applied afterwards.
 	/// Coverage and size ARE recovered Unity data; FOV and multiplier are developer defaults, so the
 	/// distance is a labelled NEW MAPPING, not a faithful recovery of Unity's switching behaviour.
-	/// The result is in METRES and is converted to s&amp;box world units via WorldUnitsPerMetre.
+	/// The result stays in ModelDoc threshold units (not inches): at 1080p and 50 deg FOV one unit
+	/// behaves like about one metre, which is how the stock authored values are calibrated.
 	/// Level 0 always switches at 0.
 	/// Returns null when no LODGroup data exists, so callers fall back to SwitchDistance(level).
 	/// </summary>
@@ -89,7 +87,7 @@ public static class UnityLod
 			 FieldOfViewDegrees <= 0 || FieldOfViewDegrees >= 180 ||
 			 !double.IsFinite( ScreenCoverageMultiplier ) || ScreenCoverageMultiplier <= 0 ) return null;
 		var radians = FieldOfViewDegrees * Math.PI / 180.0;
-		var distance = size / (2.0 * coverage * Math.Tan( radians / 2.0 )) * ScreenCoverageMultiplier * SafeUnitsPerMetre;
+		var distance = size / (2.0 * coverage * Math.Tan( radians / 2.0 )) * ScreenCoverageMultiplier;
 		return double.IsFinite( distance ) && distance > 0 ? distance : null;
 	}
 }

@@ -1,0 +1,1 @@
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: sa-1-6166ca6c OTHER: Live reimport frames show grey/tan rocks and simplified distant LODs; awaiting Director's own visual look. Unrequested mud_triplanar change disclosed.

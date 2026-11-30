@@ -1,0 +1,1 @@
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: sa-0-47366994 OTHER: S1 critic findings fixed and independently re-checked (no further changes on S1); S2 not started.

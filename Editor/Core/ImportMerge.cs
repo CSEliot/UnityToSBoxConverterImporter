@@ -48,10 +48,11 @@ public sealed class ImportMergePlan : IDisposable
 		return new( plan, assets );
 	}
 
-	public void Prepare( IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extract = null, ExtractTextureChannels extractChannels = null )
+	public void Prepare( IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extract = null, ExtractTextureChannels extractChannels = null,
+		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
 	{
 		if ( prepared != null ) throw new InvalidOperationException( "This import is already prepared." );
-		prepared = UnityImport.PrepareFiles( original, Path.Combine( workspace.DirectoryPath, "output" ), Destination, progress, cancel, extract, extractChannels );
+		prepared = UnityImport.PrepareFiles( original, Path.Combine( workspace.DirectoryPath, "output" ), Destination, progress, cancel, extract, extractChannels, resizeNpot );
 		progress?.Report( new( 1, "Comparing destination files…", "Checking conflicts" ) );
 		foreach ( var file in prepared.Files )
 		{

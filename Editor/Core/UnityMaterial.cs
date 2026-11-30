@@ -133,6 +133,18 @@ public sealed class UnityMaterial
 	public double UrpParallaxScale { get; set; } = 1;
 	public bool UrpParallaxInvert { get; set; } = false;
 
+	/// <summary>Source face whose texture supplies a Shader Graph triplanar material's single s&box albedo/normal.</summary>
+	public enum TriplanarFace { Side, Bottom }
+
+	/// <summary>
+	/// NEW MAPPING (Shader Graph triplanar): s&box's complex shader has one TextureColor and one
+	/// TextureNormal, while Unity blends Top/Side/Bottom by surface orientation. Prefer the side
+	/// face (bottom when the side is absent) so a grass-topped rock is not painted entirely green.
+	/// Both properties are developer-tweakable; turning this off restores legacy first-wins Top.
+	/// </summary>
+	public bool PreferTriplanarSideTextures { get; set; } = true;
+	public TriplanarFace TriplanarSingleTextureFace { get; set; } = TriplanarFace.Side;
+
 	/// <summary>
 	/// URP/Lit emission that must be REPORTED, not converted: a real emission map and a nonzero colour
 	/// exist, but _EMISSION is not serialized ON. URP gates SampleEmission on that keyword, so a
@@ -396,6 +408,49 @@ public sealed class UnityMaterial
 		}
 	}
 
+	/// <summary>
+	/// NEW MAPPING (Shader Graph triplanar): when Unity's first-wins property list selects a Top
+	/// face for albedo/normal, use the authored Side face (Bottom fallback) for the single s&box
+	/// texture instead. Only Shader Graph materials that enable the triplanar path are touched;
+	/// the global property arrays, material naming and UV inputs stay exactly as they were.
+	/// </summary>
+	string ApplyTriplanarSingleFace( Func<string, string> resolve, ref (string Property, string Path) color,
+		ref (string Property, string Path) normal )
+	{
+		if ( !IsShaderGraph || !PreferTriplanarSideTextures ) return null;
+		bool useColor = color.Property == "_Triplanar_Texture_Top" && Number( "_Enable_Triplanar_Texture", 0 ) == 1;
+		bool useNormal = normal.Property == "_Triplanar_Normal_Texture_Top" && Number( "_Enable_Triplanar_Normals", 0 ) == 1;
+		if ( !useColor && !useNormal ) return null;
+
+		var faces = TriplanarSingleTextureFace == TriplanarFace.Bottom
+			? new[] { "Bottom", "Side" } : new[] { "Side", "Bottom" };
+		string colorFace = null, colorPath = null, normalFace = null, normalPath = null;
+		foreach ( var face in faces )
+		{
+			if ( useColor && colorFace == null && Textures.TryGetValue( "_Triplanar_Texture_" + face, out var colorGuid )
+				&& resolve( colorGuid ) is string cp )
+			{
+				colorFace = face; colorPath = cp;
+			}
+			if ( useNormal && normalFace == null && Textures.TryGetValue( "_Triplanar_Normal_Texture_" + face, out var normalGuid )
+				&& resolve( normalGuid ) is string np )
+			{
+				normalFace = face; normalPath = np;
+			}
+		}
+		if ( colorFace != null ) color = ( "_Triplanar_Texture_" + colorFace, colorPath );
+		if ( normalFace != null ) normal = ( "_Triplanar_Normal_Texture_" + normalFace, normalPath );
+
+		string Describe( bool applies, string face, string property, string suffix ) => !applies ? "not authored for triplanar"
+			: face != null ? $"{face} face ({property}{face}{suffix})"
+			: "Top retained - no Side/Bottom source was available (not a silent fallback)";
+
+		return $"NEW MAPPING (Shader Graph triplanar): albedo = {Describe( useColor, colorFace, "_Triplanar_Texture_", "" )}; "
+			+ $"normal = {Describe( useNormal, normalFace, "_Triplanar_Normal_Texture_", "" )}. "
+			+ $"s&box's single-texture complex.shader route cannot reproduce Unity's orientation blend. "
+			+ $"Controlled by PreferTriplanarSideTextures / TriplanarSingleTextureFace.";
+	}
+
 	public string ToVmat( Func<string, string> resolve )
 	{
 		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
@@ -416,6 +471,18 @@ public sealed class UnityMaterial
 		void Feature( string name ) => features.Add( name );
 
 		var colorProperty = ColorProperties.FirstOrDefault( p => Textures.TryGetValue( p, out var guid ) && resolve( guid ) != null );
+		// Keep the legacy property for tint/coordinate decisions; albedo and normal get their own
+		// selections so the triplanar rule below cannot move the material's naming or UV inputs.
+		(string Property, string Path) FirstTexture( Func<string, string> resolveTexture, IEnumerable<string> properties )
+		{
+			foreach ( var property in properties )
+				if ( Textures.TryGetValue( property, out var guid ) && resolveTexture( guid ) is string path ) return (property, path);
+			return (null, null);
+		}
+		var colorSelection = FirstTexture( resolve, ColorProperties );
+		var normalSelection = FirstTexture( resolve, NormalProperties );
+		var triplanarReport = ApplyTriplanarSingleFace( resolve, ref colorSelection, ref normalSelection );
+		if ( triplanarReport != null ) Information.Add( triplanarReport );
 		var metal = channelImages.GetValueOrDefault( "metal" );
 		var emission = Texture( resolve, "_EmissionMap", "_EmissiveColorMap" );
 		// URP gates SampleEmission on the _EMISSION keyword (Shaders/Utils/Emission.hlsl; the GUI
@@ -462,7 +529,7 @@ public sealed class UnityMaterial
 				tint = new[] { sgTint[0], sgTint[1], sgTint[2], sgTint[3] > 0 ? sgTint[3] : 1.0 };
 		}
 		color.Add( ("g_vColorTint", Quote( $"[{C( tint[0] )} {C( tint[1] )} {C( tint[2] )} {C( tint[3] )}]" )) );
-		color.Add( ("TextureColor", Quote( Texture( resolve, ColorProperties ) ?? "materials/default/default_color.tga" )) );
+		color.Add( ("TextureColor", Quote( colorSelection.Path ?? "materials/default/default_color.tga" )) );
 
 		var fade = Section( "Fade" );
 		fade.Add( ("g_flFadeExponent", Quote( F( 1 ) )) );
@@ -475,7 +542,7 @@ public sealed class UnityMaterial
 		else metalness.Add( ("g_flMetalness", Quote( F( Remap( Number( "_Metallic", 0 ), MetalRemapMin, MetalRemapMax ) ) )) );
 
 		var normal = Section( "Normal" );
-		var normalMap = Texture( resolve, NormalProperties );
+		var normalMap = normalSelection.Path;
 		if ( normalMap != null )
 		{
 			normal.Add( ("g_flLightRangeForSelfShadowNormals", Quote( F( 0.707 ) )) );

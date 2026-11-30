@@ -1,0 +1,8 @@
+[
+  {
+    "Code": "sg-unsupported-node",
+    "NodeId": "c0000000000000000000000000000001",
+    "NodeType": "CustomFunctionNode",
+    "Message": "Node type \u0027CustomFunctionNode\u0027 is not supported at S1; a stub value was emitted."
+  }
+]

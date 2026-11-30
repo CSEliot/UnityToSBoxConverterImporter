@@ -1,0 +1,438 @@
+{
+    "m_SGVersion": 3,
+    "m_Type": "UnityEditor.ShaderGraph.GraphData",
+    "m_ObjectId": "a0000000000000000000000000000001",
+    "m_Properties": [
+        { "m_Id": "b00000000000000000000000000000001" },
+        { "m_Id": "b00000000000000000000000000000002" }
+    ],
+    "m_Keywords": [],
+    "m_Nodes": [
+        { "m_Id": "c0000000000000000000000000000001" },
+        { "m_Id": "c0000000000000000000000000000002" },
+        { "m_Id": "c0000000000000000000000000000003" },
+        { "m_Id": "c0000000000000000000000000000004" },
+        { "m_Id": "c0000000000000000000000000000005" },
+        { "m_Id": "c0000000000000000000000000000006" },
+        { "m_Id": "c0000000000000000000000000000007" },
+        { "m_Id": "c0000000000000000000000000000008" }
+    ],
+    "m_Edges": [
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000001" }, "m_SlotId": 0 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000005" }, "m_SlotId": 0 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000003" }, "m_SlotId": 0 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000005" }, "m_SlotId": 1 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000005" }, "m_SlotId": 2 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000006" }, "m_SlotId": 0 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000002" }, "m_SlotId": 0 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000006" }, "m_SlotId": 1 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000006" }, "m_SlotId": 2 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000007" }, "m_SlotId": 0 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000004" }, "m_SlotId": 0 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000007" }, "m_SlotId": 1 }
+        },
+        {
+            "m_OutputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000007" }, "m_SlotId": 2 },
+            "m_InputSlot": { "m_Node": { "m_Id": "c0000000000000000000000000000008" }, "m_SlotId": 0 }
+        }
+    ],
+    "m_VertexContext": {
+        "m_Position": { "x": 0.0, "y": 0.0 },
+        "m_Blocks": []
+    },
+    "m_FragmentContext": {
+        "m_Position": { "x": 0.0, "y": 200.0 },
+        "m_Blocks": [
+            { "m_Id": "c0000000000000000000000000000008" }
+        ]
+    },
+    "m_Path": "S1",
+    "m_GraphPrecision": 1
+}
+
+{
+    "m_SGVersion": 3,
+    "m_Type": "UnityEditor.ShaderGraph.Internal.Vector1ShaderProperty",
+    "m_ObjectId": "b00000000000000000000000000000001",
+    "m_Guid": { "m_GuidSerialized": "11111111-1111-1111-1111-111111111111" },
+    "m_Name": "Tint",
+    "m_DefaultReferenceName": "_Tint",
+    "m_OverrideReferenceName": "",
+    "m_GeneratePropertyBlock": true,
+    "m_Precision": 0,
+    "m_Value": 0.5
+}
+
+{
+    "m_SGVersion": 3,
+    "m_Type": "UnityEditor.ShaderGraph.Internal.Vector1ShaderProperty",
+    "m_ObjectId": "b00000000000000000000000000000002",
+    "m_Guid": { "m_GuidSerialized": "22222222-2222-2222-2222-222222222222" },
+    "m_Name": "Offset",
+    "m_DefaultReferenceName": "_Offset",
+    "m_OverrideReferenceName": "",
+    "m_GeneratePropertyBlock": true,
+    "m_Precision": 0,
+    "m_Value": 0.25
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.PropertyNode",
+    "m_ObjectId": "c0000000000000000000000000000001",
+    "m_Name": "Property",
+    "m_Slots": [ { "m_Id": "e00000000000000000000000000000001" } ],
+    "m_Precision": 0,
+    "m_Property": { "m_Id": "b00000000000000000000000000000001" }
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.PropertyNode",
+    "m_ObjectId": "c0000000000000000000000000000002",
+    "m_Name": "Property",
+    "m_Slots": [ { "m_Id": "e00000000000000000000000000000002" } ],
+    "m_Precision": 0,
+    "m_Property": { "m_Id": "b00000000000000000000000000000002" }
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000001",
+    "m_Id": 0,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000002",
+    "m_Id": 0,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector1Node",
+    "m_ObjectId": "c0000000000000000000000000000003",
+    "m_Name": "Float",
+    "m_Slots": [ { "m_Id": "e00000000000000000000000000000003" } ],
+    "m_Precision": 0,
+    "m_Value": 2.0,
+    "m_ConstIntMode": false
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector1Node",
+    "m_ObjectId": "c0000000000000000000000000000004",
+    "m_Name": "Float",
+    "m_Slots": [ { "m_Id": "e00000000000000000000000000000004" } ],
+    "m_Precision": 0,
+    "m_Value": 3.0,
+    "m_ConstIntMode": false
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector1MaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000003",
+    "m_Id": 0,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 2.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector1MaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000004",
+    "m_Id": 0,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 3.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.MultiplyNode",
+    "m_ObjectId": "c0000000000000000000000000000005",
+    "m_Name": "Multiply",
+    "m_Slots": [
+        { "m_Id": "e00000000000000000000000000000005" },
+        { "m_Id": "e00000000000000000000000000000006" },
+        { "m_Id": "e00000000000000000000000000000007" }
+    ],
+    "m_Precision": 0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.AddNode",
+    "m_ObjectId": "c0000000000000000000000000000006",
+    "m_Name": "Add",
+    "m_Slots": [
+        { "m_Id": "e00000000000000000000000000000008" },
+        { "m_Id": "e00000000000000000000000000000009" },
+        { "m_Id": "e0000000000000000000000000000000a" }
+    ],
+    "m_Precision": 0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.MultiplyNode",
+    "m_ObjectId": "c0000000000000000000000000000007",
+    "m_Name": "Multiply",
+    "m_Slots": [
+        { "m_Id": "e0000000000000000000000000000000b" },
+        { "m_Id": "e0000000000000000000000000000000c" },
+        { "m_Id": "e0000000000000000000000000000000d" }
+    ],
+    "m_Precision": 0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.BlockNode",
+    "m_ObjectId": "c0000000000000000000000000000008",
+    "m_Name": "SurfaceDescription.BaseColor",
+    "m_Slots": [ { "m_Id": "e0000000000000000000000000000000e" } ],
+    "m_Precision": 0,
+    "m_SerializedDescriptor": "SurfaceDescription.BaseColor"
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000005",
+    "m_Id": 0,
+    "m_DisplayName": "A",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "A",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000006",
+    "m_Id": 1,
+    "m_DisplayName": "B",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "B",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000007",
+    "m_Id": 2,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000008",
+    "m_Id": 0,
+    "m_DisplayName": "A",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "A",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e00000000000000000000000000000009",
+    "m_Id": 1,
+    "m_DisplayName": "B",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "B",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e0000000000000000000000000000000a",
+    "m_Id": 2,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e0000000000000000000000000000000b",
+    "m_Id": 0,
+    "m_DisplayName": "A",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "A",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e0000000000000000000000000000000c",
+    "m_Id": 1,
+    "m_DisplayName": "B",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "B",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
+    "m_ObjectId": "e0000000000000000000000000000000d",
+    "m_Id": 2,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": 0.0,
+    "m_DefaultValue": 0.0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.ColorRGBMaterialSlot",
+    "m_ObjectId": "e0000000000000000000000000000000e",
+    "m_Id": 0,
+    "m_DisplayName": "Base Color",
+    "m_SlotType": 0,
+    "m_ShaderOutputName": "BaseColor",
+    "m_StageCapability": 2,
+    "m_Value": { "x": 0.5, "y": 0.5, "z": 0.5 },
+    "m_DefaultValue": { "x": 0.0, "y": 0.0, "z": 0.0 }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000001" },
+        "m_SlotId": 0
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000005" },
+        "m_SlotId": 0
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000003" },
+        "m_SlotId": 0
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000005" },
+        "m_SlotId": 1
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000005" },
+        "m_SlotId": 2
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000006" },
+        "m_SlotId": 0
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000002" },
+        "m_SlotId": 0
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000006" },
+        "m_SlotId": 1
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000006" },
+        "m_SlotId": 2
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000007" },
+        "m_SlotId": 0
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000004" },
+        "m_SlotId": 0
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000007" },
+        "m_SlotId": 1
+    }
+}
+
+{
+    "m_OutputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000007" },
+        "m_SlotId": 2
+    },
+    "m_InputSlot": {
+        "m_Node": { "m_Id": "c0000000000000000000000000000008" },
+        "m_SlotId": 0
+    }
+}

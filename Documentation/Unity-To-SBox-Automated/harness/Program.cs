@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using ImportUnityPackage;
 
@@ -23,12 +25,14 @@ internal static class Program
 		public const string ScenesFlag = "--scenes";
 		public const string FoldersFlag = "--folders";
 		public const string FoldersPrefix = "--folders=";
+		public const string ShaderGraphFlag = "--shadergraph";
+		public const string SubgraphsFlag = "--subgraphs";
 		public static readonly string[] HumanFlags = { "-h", "--human" };
 		public static readonly string[] HelpFlags = { "--help" };
 		public const string DefaultReportFile = "import-report.json";
 		public const char FolderSeparator = ',';
 		public const string AllFoldersAnswer = "*";
-		public const string Usage = "usage: harness [--scenes] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]";
+		public const string Usage = "usage: harness [--scenes] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]\n       harness --shadergraph <file.shadergraph> [--subgraphs <dir>] <outDir>";
 
 		// Per-section output caps. int.MaxValue lists everything (the legacy/default behaviour);
 		// the human values are small so the summary stays compact. Change any of these to tune output.
@@ -59,6 +63,8 @@ internal static class Program
 		public string Assets;
 		public string Report;
 		public string RequestedFolders;
+		public string ShaderGraph;
+		public string SubgraphDirectory;
 		public bool IsProject;
 	}
 
@@ -97,7 +103,17 @@ internal static class Program
 		for ( int i = 0; i < args.Length; i++ )
 		{
 			var a = args[i];
-			if ( a == CliSettings.ScenesFlag ) cmd.Scenes = true;
+			if ( a == CliSettings.ShaderGraphFlag )
+			{
+				if ( ++i >= args.Length ) { error = "--shadergraph needs a .shadergraph file"; return false; }
+				cmd.ShaderGraph = Path.GetFullPath( args[i] );
+			}
+			else if ( a == CliSettings.SubgraphsFlag )
+			{
+				if ( ++i >= args.Length ) { error = "--subgraphs needs a directory"; return false; }
+				cmd.SubgraphDirectory = Path.GetFullPath( args[i] );
+			}
+			else if ( a == CliSettings.ScenesFlag ) cmd.Scenes = true;
 			else if ( CliSettings.HumanFlags.Contains( a, StringComparer.Ordinal ) ) cmd.Verbosity = Verbosity.Human;
 			else if ( a.StartsWith( CliSettings.FoldersPrefix, StringComparison.Ordinal ) ) cmd.RequestedFolders = a[CliSettings.FoldersPrefix.Length..];
 			else if ( a == CliSettings.FoldersFlag )
@@ -108,20 +124,23 @@ internal static class Program
 			else if ( a.Length > 1 && a[0] == '-' ) { error = $"unknown option: {a}"; return false; }
 			else positional.Add( a );
 		}
-		if ( positional.Count is < 2 or > 3 )
+		var graphMode = cmd.ShaderGraph != null;
+		var minimum = graphMode ? 1 : 2;
+		var maximum = graphMode ? 1 : 3;
+		if ( positional.Count < minimum || positional.Count > maximum )
 		{
-			error = "expected <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]";
+			error = graphMode ? "expected <outDir> after --shadergraph <file>" : "expected <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]";
 			return false;
 		}
-		cmd.Package = Path.GetFullPath( positional[0] );
-		cmd.IsProject = Directory.Exists( cmd.Package );
+		cmd.Package = graphMode ? cmd.ShaderGraph : Path.GetFullPath( positional[0] );
+		cmd.IsProject = !graphMode && Directory.Exists( cmd.Package );
 		if ( !cmd.IsProject && cmd.RequestedFolders != null )
 		{
 			error = "--folders applies only to a Unity project directory";
 			return false;
 		}
-		cmd.Assets = Path.GetFullPath( positional[1] );
-		cmd.Report = positional.Count == 3 ? positional[2] : CliSettings.DefaultReportFile;
+		cmd.Assets = Path.GetFullPath( positional[graphMode ? 0 : 1] );
+		cmd.Report = !graphMode && positional.Count == 3 ? positional[2] : CliSettings.DefaultReportFile;
 		return true;
 	}
 
@@ -159,6 +178,7 @@ internal static class Program
 
 	private static int Run( Invocation cmd )
 	{
+		if ( cmd.ShaderGraph != null ) return RunShaderGraph( cmd );
 		Directory.CreateDirectory( cmd.Assets );
 		var channelsScript = Path.Combine( AppContext.BaseDirectory, "channels.py" );
 		// Portable launcher: py -3 on Windows, python3 elsewhere (unchanged from the harness).
@@ -179,6 +199,18 @@ internal static class Program
 			}
 		}
 
+		void ResizeNpot( IReadOnlyList<NpotTextureRequest> requests, CancellationToken cancel )
+		{
+			cancel.ThrowIfCancellationRequested();
+			var psi = new ProcessStartInfo( python ) { RedirectStandardError = true };
+			if ( OperatingSystem.IsWindows() ) psi.ArgumentList.Add( "-3" );
+			foreach ( var a in new[] { channelsScript, "--resize", JsonSerializer.Serialize( requests ) } ) psi.ArgumentList.Add( a );
+			using var p = Process.Start( psi );
+			var err = p.StandardError.ReadToEnd();
+			p.WaitForExit();
+			if ( p.ExitCode != 0 ) throw new InvalidDataException( $"NPOT resize failed: {err}" );
+		}
+
 		var progress = new Progress<ImportProgress>( _ => { if ( CliSettings.Progress( cmd.Verbosity ) ) Console.WriteLine( "  importing..." ); } );
 		UnityArchive archive;
 		if ( cmd.IsProject )
@@ -191,7 +223,7 @@ internal static class Program
 		else archive = UnityArchive.Read( cmd.Package, progress, CancellationToken.None, cmd.Assets );
 		using ( archive )
 		{
-			var result = UnityImport.Run( archive, cmd.Assets, ImportOptions.Auto( scenes: cmd.Scenes ), progress, CancellationToken.None, extractChannels: Extract );
+			var result = UnityImport.Run( archive, cmd.Assets, ImportOptions.Auto( scenes: cmd.Scenes ), progress, CancellationToken.None, extractChannels: Extract, resizeNpot: ResizeNpot );
 
 			PrintReport( archive, result, cmd.Verbosity, cmd.Report );
 
@@ -199,6 +231,22 @@ internal static class Program
 			File.WriteAllText( cmd.Report, result.ReportJson );
 			return result.Unresolved.Length == 0 ? 0 : 1;
 		}
+	}
+
+	private static int RunShaderGraph( Invocation cmd )
+	{
+		var text = File.ReadAllText( cmd.ShaderGraph );
+		var converted = UnityShaderGraphConverter.Convert( text, Path.GetFileName( cmd.ShaderGraph ) );
+		var name = Path.GetFileNameWithoutExtension( cmd.ShaderGraph );
+		var encoder = new UTF8Encoding( false );
+		Directory.CreateDirectory( cmd.Assets );
+		File.WriteAllText( Path.Combine( cmd.Assets, name + ".shader" ), converted.ShaderText, encoder );
+		// JsonSerializer uses the platform newline; golden files and generated shaders are LF.
+		var diagnostics = JsonSerializer.Serialize( converted.Diagnostics, new JsonSerializerOptions { WriteIndented = true } ).Replace( "\r\n", "\n" );
+		File.WriteAllText( Path.Combine( cmd.Assets, name + ".diagnostics.json" ), diagnostics, encoder );
+		Console.WriteLine( converted.ShaderText );
+		Console.WriteLine( diagnostics );
+		return 0;
 	}
 
 	// One formatting routine for both modes: the mode only selects the exposed caps above (DRY).
@@ -241,6 +289,8 @@ internal static class Program
 		Console.WriteLine( "  --scenes                 Also convert Unity scenes" );
 		Console.WriteLine( "  --folders A,B            Import only these immediate Assets/ subfolders (non-interactive; '*' = all)" );
 		Console.WriteLine( "  -h, --human              Human-Readable output: reduced verbosity (NOT help)" );
+		Console.WriteLine( "  --shadergraph <file>     Convert a Unity .shadergraph to VFX .shader (S1; <outDir> is the 2nd positional)" );
+		Console.WriteLine( "  --subgraphs <dir>        Reserved for subgraph resolution (accepted, unused at S1)" );
 		Console.WriteLine( "  --help                   Show this help" );
 		Console.WriteLine();
 		Console.WriteLine( "Output is verbose by default; -h/--human prints counts plus a compact issue digest." );

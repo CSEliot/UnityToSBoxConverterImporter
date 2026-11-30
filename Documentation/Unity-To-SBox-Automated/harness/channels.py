@@ -1,7 +1,20 @@
 # Offline stand-in for Editor/TextureChannels.cs ConvertPixels (the engine Bitmap is unavailable headless).
-# argv: source destination channel scale invert(0/1). Needs Pillow (pip install pillow).
+# extraction argv: source destination channel scale invert(0/1).
+# resize argv: --resize '[{"Path":"...","Width":200,"Height":200}, ...]'
+# Needs Pillow (pip install pillow).
+import json
 import sys
 from PIL import Image
+
+if len( sys.argv ) > 1 and sys.argv[1] == "--resize":
+    for request in json.loads( sys.argv[2] ):
+        path = request["Path"]
+        with Image.open( path ) as source:
+            image = source.convert( "RGBA" ).resize(
+                (int( request["Width"] ), int( request["Height"] )), Image.LANCZOS
+            )
+            image.save( path, "PNG" )
+    sys.exit( 0 )
 
 src, dst, channel, scale, invert = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "1"
 im = Image.open(src).convert("RGBA")

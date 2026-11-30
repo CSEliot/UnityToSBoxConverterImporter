@@ -18,6 +18,18 @@ public static class TextureChannels
 	public static void ExtractBatch( IReadOnlyList<TextureChannelRequest> requests, CancellationToken cancel )
 		=> ProcessBatch( requests, cancel );
 
+	/// <summary>Resize staged NPOT PNGs in place so the engine's alpha-weighted mip generator accepts them.</summary>
+	public static void ResizeNpotBatch( IReadOnlyList<NpotTextureRequest> requests, CancellationToken cancel )
+	{
+		foreach ( var request in requests )
+		{
+			cancel.ThrowIfCancellationRequested();
+			using var source = Decode( request.Path, cancel );
+			using var resized = source.Resize( request.Width, request.Height, true );
+			File.WriteAllBytes( request.Path, resized.ToPng() );
+		}
+	}
+
 	public sealed record BatchStats( int Decodes, int Channels, int PeakWorkers, long PeakReservedBytes, long ElapsedMilliseconds );
 
 	public static BatchStats ProcessBatch( IReadOnlyList<TextureChannelRequest> requests, CancellationToken cancel, int workers = WorkerLimit, long budget = MemoryBudget )
