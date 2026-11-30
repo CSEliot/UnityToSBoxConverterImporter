@@ -227,52 +227,84 @@ internal static class UnityPrefabBindings
 					}
 					// Entry order is Unity's own LOD order: last = furthest (smallest screenRelativeHeight).
 					if ( entries.Count < 2 ) continue;
-					(string Model, string Mesh, string Material, long Renderer) Resolve( List<long> renderers )
+					// A LOD entry can list several renderers: Synty trees keep canopy + branches in every
+					// near level. Resolve EACH renderer on its own, because requiring one entry-wide
+					// mesh/material would discard the single-renderer billboard card at the furthest level.
+					List<(string Model, string Mesh, string Material, long Renderer)> ResolveEntry( List<long> renderers )
 					{
-						string model = null, mesh = null, material = null;
-						long renderer = 0;
+						var resolved = new List<(string Model, string Mesh, string Material, long Renderer)>();
 						foreach ( var id in renderers )
 						{
-							if ( !rendererBlocks.TryGetValue( id, out var rendererBlock ) ) return (null, null, null, id);
+							if ( !rendererBlocks.TryGetValue( id, out var rendererBlock ) ) continue;
 							var gameObject = IdOf( Reference( rendererBlock.Body, "m_GameObject" ) );
-							if ( !filters.TryGetValue( gameObject, out var meshRefs ) || meshRefs.Count != 1 ) return (null, null, null, id);
-							if ( !models.TryGetValue( GuidOf( meshRefs[0] ), out var asset ) ) return (null, null, null, id);
-							if ( Binding( asset, IdOf( meshRefs[0] ) ) is not { } binding ) return (null, null, null, id);
+							if ( !filters.TryGetValue( gameObject, out var meshRefs ) || meshRefs.Count != 1 ) continue;
+							if ( !models.TryGetValue( GuidOf( meshRefs[0] ), out var asset ) ) continue;
+							if ( Binding( asset, IdOf( meshRefs[0] ) ) is not { } binding ) continue;
 							var assigned = GuidOf( string.Join( " ", BlockLines( rendererBlock.Body, "m_Materials" ) ) );
-							if ( assigned.Length == 0 || !materialIds.Contains( assigned ) ) return (null, null, assigned, id);
-							if ( material != null && ( !material.Equals( assigned, StringComparison.OrdinalIgnoreCase ) ||
-								!mesh.Equals( binding.Mesh, StringComparison.OrdinalIgnoreCase ) ) ) return (model, null, assigned, id);
-							model = asset.Guid; mesh = binding.Mesh; material = assigned; renderer = id;
+							if ( assigned.Length == 0 || !materialIds.Contains( assigned ) ) continue;
+							resolved.Add( (asset.Guid, binding.Mesh, assigned, id) );
 						}
-						return (model, mesh, material, renderer);
+						return resolved;
 					}
-					var first = Resolve( entries[0] );
-					var last = Resolve( entries[^1] );
-					if ( first.Model == null || first.Mesh == null || first.Material == null ||
-						last.Model == null || last.Mesh == null || last.Material == null )
+					var levels = entries.Select( ResolveEntry ).ToArray();
+					var card = levels[^1].FirstOrDefault();
+					// Only a furthest entry that itself draws more than one (mesh, material) is genuinely
+					// ambiguous. A multi-renderer LOD0 is normal and must not gate the card.
+					var cardMeshes = levels[^1].Select( r => r.Mesh ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+					var cardMaterials = levels[^1].Select( r => r.Material ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+					var cardModels = levels[^1].Select( r => r.Model ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray();
+					if ( cardMeshes.Length == 0 )
 					{
-						var owner = first.Model ?? last.Model;
-						if ( owner == null ) continue; // no model to attach the report to; no guess is made
-						var mesh = first.Mesh ?? last.Mesh ?? "";
-						var guid = last.Material ?? first.Material ?? "";
-						var issue = new UnityModel.LodCardIssue( prefab.Path, mesh, guid,
-							"LODGroup renderer/mesh/material could not be resolved unambiguously; no card slot was guessed." );
-						if ( !models.TryGetValue( owner, out var ownerModel ) ) continue;
+						// A furthest entry that names renderers but resolves none is a real regression, not a
+						// silent no-op. Attach the report to the nearest resolved family owner when possible.
+						if ( levels[^1].Count > 0 )
+						{
+							var owner = levels.SelectMany( l => l ).Select( r => r.Model ).FirstOrDefault();
+							if ( owner != null && models.TryGetValue( owner, out var unresolvedModel ) )
+							{
+								var issue = new UnityModel.LodCardIssue( prefab.Path, "", "",
+									"The furthest LODGroup entry names renderers but none resolved to a mesh and material; no card slot was guessed." );
+								if ( !unresolvedModel.ModelInfo.LodMaterialIssues.Contains( issue ) )
+									unresolvedModel.ModelInfo.LodMaterialIssues.Add( issue );
+							}
+						}
+						continue; // no card to record
+					}
+					if ( cardMeshes.Length > 1 || cardMaterials.Length > 1 || cardModels.Length > 1 )
+					{
+						var owner = cardModels.FirstOrDefault() ?? levels.SelectMany( l => l ).Select( r => r.Model ).FirstOrDefault();
+						if ( owner == null || !models.TryGetValue( owner, out var ownerModel ) ) continue;
+						var issue = new UnityModel.LodCardIssue( prefab.Path, cardMeshes[0], cardMaterials.FirstOrDefault() ?? "",
+							"The furthest LODGroup entry resolves to more than one mesh or material; no card slot was guessed." );
 						if ( !ownerModel.ModelInfo.LodMaterialIssues.Contains( issue ) ) ownerModel.ModelInfo.LodMaterialIssues.Add( issue );
 						continue;
 					}
-					if ( first.Material.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
-					if ( !models.TryGetValue( last.Model, out var targetModel ) ) continue;
+					// Compare against the near renderer drawing the SAME LOD family: LodBase strips the
+					// _LODn suffix, so the canopy LOD0 matches the card while Branches_LOD0 does not.
+					// Prefer LOD0, fall back to the nearest lower level of that family, and when no peer
+					// exists at all still record the card instead of losing its material.
+					(string Model, string Mesh, string Material, long Renderer)? FamilyPeer( int level )
+					{
+						foreach ( var renderer in levels[level] )
+							if ( renderer.Model.Equals( card.Model, StringComparison.OrdinalIgnoreCase ) &&
+								UnityModel.LodBase( renderer.Mesh ).Equals( UnityModel.LodBase( card.Mesh ), StringComparison.OrdinalIgnoreCase ) )
+								return renderer;
+						return null;
+					}
+					var peer = FamilyPeer( 0 );
+					for ( var i = entries.Count - 2; i > 0 && peer == null; i-- ) peer = FamilyPeer( i );
+					if ( peer is { } near && near.Material.Equals( card.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
+					if ( !models.TryGetValue( card.Model, out var targetModel ) ) continue;
 					var target = targetModel.ModelInfo;
-				if ( target.LodMaterialGuids.TryGetValue( last.Mesh, out var previous ) )
-				{
-					if ( previous.Equals( last.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
-					var conflict = new UnityModel.LodCardIssue( prefab.Path, last.Mesh, last.Material,
-						$"Conflicting furthest-LOD material guid '{previous}' was already recorded; no value was overwritten." );
-					if ( !target.LodMaterialIssues.Contains( conflict ) ) target.LodMaterialIssues.Add( conflict );
-					continue;
-				}
-				target.LodMaterialGuids[last.Mesh] = last.Material;
+					if ( target.LodMaterialGuids.TryGetValue( card.Mesh, out var previous ) )
+					{
+						if ( previous.Equals( card.Material, StringComparison.OrdinalIgnoreCase ) ) continue;
+						var conflict = new UnityModel.LodCardIssue( prefab.Path, card.Mesh, card.Material,
+							$"Conflicting furthest-LOD material guid '{previous}' was already recorded; no value was overwritten." );
+						if ( !target.LodMaterialIssues.Contains( conflict ) ) target.LodMaterialIssues.Add( conflict );
+						continue;
+					}
+					target.LodMaterialGuids[card.Mesh] = card.Material;
 				}
 			}
 			var colliderObjects = new HashSet<long>();

@@ -35,8 +35,15 @@ public static class ShaderGraphNodeTable
 		["PowerNode"] = ( context, node ) => $"pow( max( {context.Input( node, new SlotId( 0 ) )}, 0.0 ), {context.Input( node, new SlotId( 1 ) )} )",
 		["SaturateNode"] = ( context, node ) => $"saturate( {context.Input( node, new SlotId( 0 ) )} )",
 		["OneMinusNode"] = ( context, node ) => $"1.0 - {context.Input( node, new SlotId( 0 ) )}",
+		// HLSL requires every lerp argument to share one type, so the narrower ones are widened.
 		["LerpNode"] = ( context, node ) =>
-			$"lerp( {context.Input( node, new SlotId( 0 ) )}, {context.Input( node, new SlotId( 1 ) )}, saturate( {context.Input( node, new SlotId( 2 ) )} ) )",
+		{
+			var a = context.Input( node, new SlotId( 0 ) );
+			var b = context.Input( node, new SlotId( 1 ) );
+			var t = context.Input( node, new SlotId( 2 ) );
+			var width = Math.Max( context.WidthOf( a ), Math.Max( context.WidthOf( b ), context.WidthOf( t ) ) );
+			return $"lerp( {context.Widen( a, width )}, {context.Widen( b, width )}, saturate( {context.Widen( t, width )} ) )";
+		},
 		["RemapNode"] = ( context, node ) =>
 		{
 			var input = context.Input( node, new SlotId( 0 ) );
@@ -48,9 +55,17 @@ public static class ShaderGraphNodeTable
 		},
 		["SineNode"] = ( context, node ) => $"sin( {context.Input( node, new SlotId( 0 ) )} )",
 
-		// S2b: branch and comparison.
+		// S2b: branch and comparison. HLSL requires both ternary arms to have one type, so the
+		// narrower arm is widened (scalars broadcast, shorter vectors are padded with 0.0).
 		["BranchNode"] = ( context, node ) =>
-			$"( {context.Input( node, new SlotId( 0 ) )} ? {context.Input( node, new SlotId( 1 ) )} : {context.Input( node, new SlotId( 2 ) )} )",
+		{
+			var condition = context.Input( node, new SlotId( 0 ) );
+			var whenTrue = context.Input( node, new SlotId( 1 ) );
+			var whenFalse = context.Input( node, new SlotId( 2 ) );
+			var width = Math.Max( context.WidthOf( whenTrue ), context.WidthOf( whenFalse ) );
+			if ( width <= 1 ) return $"( {condition} ? {whenTrue} : {whenFalse} )";
+			return $"( {condition} ? {context.Widen( whenTrue, width )} : {context.Widen( whenFalse, width )} )";
+		},
 		["ComparisonNode"] = ( context, node ) =>
 			$"{context.Input( node, new SlotId( 0 ) )} {context.ComparisonOperator( node )} {context.Input( node, new SlotId( 1 ) )}",
 
@@ -58,7 +73,14 @@ public static class ShaderGraphNodeTable
 		["SplitNode"] = ( context, node ) => context.Input( node, new SlotId( 0 ) ),
 		["TimeNode"] = ( context, node ) => context.TimeOutput( node, new SlotId( 0 ) ),
 		["SampleTexture2DNode"] = ( context, node ) =>
-			$"{context.TextureNameForSample( node )}.Sample( {context.SamplerName}, {context.Input( node, new SlotId( 2 ) )} )",
+		{
+			var texture = context.TextureNameForSample( node );
+			// An unresolved texture input is a literal zero stub, not a Texture2D; sampling it is
+			// invalid HLSL. Emit an explicit neutral sample (opaque white); the diagnostic was already
+			// reported by TextureNameForSample, so nothing is silently dropped.
+			if ( texture.Length == 0 || !( char.IsLetter( texture[0] ) || texture[0] == '_' ) ) return "float4( 1.0, 1.0, 1.0, 1.0 )";
+			return $"{texture}.Sample( {context.SamplerName}, {context.Input( node, new SlotId( 2 ) )} )";
+		},
 
 		// S2b: coordinates, colour, position and normals.
 		["UVNode"] = ( context, node ) => context.UvChannel( node ),

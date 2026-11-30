@@ -259,8 +259,10 @@ public static class UnityUrp
 			}
 	}
 
-	/// <summary>One graph material detected in a URP project and the exact .vmat path the importer writes for it.</summary>
-	public sealed record ShaderGraphMaterial( string Graph, string GraphPath, string SourcePath, string VmatPath );
+	/// <summary>One graph material detected in a URP project and the exact .vmat path the importer writes for it.
+	/// GeneratedShader is the project path of the generated .shader this .vmat binds, or null when the
+	/// material kept its hand-written route (conversion off or failed).</summary>
+	public sealed record ShaderGraphMaterial( string Graph, string GraphPath, string SourcePath, string VmatPath, string GeneratedShader = null );
 
 	/// <summary>
 	/// Developer-tweakable classification labels. A Shader Graph's node code is never translated; when the
@@ -268,6 +270,10 @@ public static class UnityUrp
 	/// </summary>
 	public static string MappedGraphClassification { get; set; } =
 		"plausible complex .vmat mapping (common properties only; graph code reported, not converted)";
+
+	/// <summary>Classification for a graph whose converted .shader is bound by its generated .vmat (v1.0).</summary>
+	public static string GeneratedGraphClassification { get; set; } =
+		"generated Shader Graph .shader bound to the .vmat (converted nodes; unsupported content stubbed and reported)";
 
 	/// <summary>Classification used when no generated .vmat can be verified for a graph.</summary>
 	public static string ReportOnlyGraphClassification { get; set; } = "report-only (no .vmat mapping)";
@@ -300,10 +306,52 @@ public static class UnityUrp
 			if ( unique.Length == 0 ) continue;
 			var verified = unique.Count( m => generatedExists( m.VmatPath ) );
 			var placeholders = unique.Count( m => m.VmatPath.EndsWith( UnityPrimitives.PlaceholderMaterial, StringComparison.OrdinalIgnoreCase ) );
-			var classification = verified > 0 ? MappedGraphClassification : ReportOnlyGraphClassification;
+			var bound = unique.Select( m => m.GeneratedShader ).FirstOrDefault( s => !string.IsNullOrEmpty( s ) );
+			var classification = verified == 0 ? ReportOnlyGraphClassification
+				: bound != null ? GeneratedGraphClassification : MappedGraphClassification;
 			lines.Add( $"URP Shader Graph census: {unique[0].Graph} ({group.Key}) - {unique.Length} material(s); {classification}; " +
 				$"{verified}/{unique.Length} generated .vmat path(s) verified on disk; primary_white fallbacks {placeholders}; " +
-				$"example generated path {unique[0].VmatPath}." );
+				( bound == null ? $"example generated path {unique[0].VmatPath}." : $"generated shader {bound}; example generated path {unique[0].VmatPath}." ) );
+		}
+		return lines;
+	}
+
+	/// <summary>
+	/// One graph's conversion outcome, as the importer measured it. Failure is non-empty when the graph
+	/// could not convert; the material kept its hand-written route.
+	/// </summary>
+	public sealed record ShaderGraphConversion( string Graph, string GraphPath, int Materials, string ShaderPath,
+		int Nodes, int Inlined, IReadOnlyList<string> Codes, string Failure = null );
+
+	/// <summary>
+	/// One line per graph for the whole import: what was generated, how many materials bind it, and the
+	/// grouped diagnostic codes. Per-node spam stays in the converter's own diagnostics list.
+	/// </summary>
+	public static IReadOnlyList<string> ShaderGraphConversionReport( IEnumerable<ShaderGraphConversion> conversions )
+	{
+		var lines = new List<string>();
+		foreach ( var conversion in conversions
+			.Where( c => c != null && !string.IsNullOrEmpty( c.Graph ) )
+			.OrderBy( c => c.Graph, StringComparer.OrdinalIgnoreCase )
+			.ThenBy( c => c.GraphPath ?? string.Empty, StringComparer.Ordinal ) )
+		{
+			var count = $"{conversion.Materials} material(s)";
+			if ( !string.IsNullOrEmpty( conversion.Failure ) )
+			{
+				lines.Add( $"ShaderGraph conversion failed: {conversion.Graph} ({conversion.GraphPath}) - {count}; " +
+					$"hand-written material route kept; {conversion.Failure}; no generated shader written." );
+				continue;
+			}
+			var codes = conversion.Codes ?? Array.Empty<string>();
+			var diagnostics = codes.Count == 0 ? "0 diagnostic(s)"
+				: $"{codes.Count} diagnostic(s) (" + string.Join( ", ",
+					codes.GroupBy( c => c, StringComparer.Ordinal ).OrderBy( g => g.Key, StringComparer.Ordinal )
+						.Select( g => $"{g.Key} {g.Count()}" ) ) + ")";
+			lines.Add( $"ShaderGraph conversion: {conversion.Graph} ({conversion.GraphPath}) - {count}; " +
+				$"generated shader {conversion.ShaderPath}; {conversion.Nodes} node(s) emitted" +
+				( conversion.Inlined > 0 ? $", {conversion.Inlined} subgraph(s) inlined" : "" ) +
+				$"; {diagnostics}; bound to generated .vmat" +
+				( codes.Count > 0 ? " (unsupported content stubbed and reported)." : "." ) );
 		}
 		return lines;
 	}

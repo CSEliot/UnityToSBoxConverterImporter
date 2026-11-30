@@ -7,7 +7,7 @@ namespace ImportUnityPackage;
 
 public sealed record ConvertedGraph( string ShaderText, IReadOnlyList<ShaderGraphDiagnostic> Diagnostics,
 	int NodesEmitted, int ObjectCount, int PropertyCount, IReadOnlyList<GraphParameter> Parameters,
-	int InlinedSubgraphCount = 0 );
+	int InlinedSubgraphCount = 0, IReadOnlyDictionary<string, GraphParameter> ParametersByReference = null );
 
 /// <summary>
 /// Engine-free façade for the deterministic Unity .shadergraph -> s&box VFX .shader conversion.
@@ -38,9 +38,9 @@ public static class UnityShaderGraphConverter
 			throw new InvalidDataException( "sg-conversion-skipped: unsupported Shader Graph content under the Fail policy." );
 		// Never hand back shader text for a parse-error conversion, even if a caller changes the policy.
 		if ( diagnostics.Any( d => string.Equals( d.Code, "sg-parse-error", StringComparison.Ordinal ) ) )
-			return new( string.Empty, diagnostics.ToArray(), 0, document.Count, model.Properties.Count, manifest.Parameters.ToArray(), inlined );
+			return new( string.Empty, diagnostics.ToArray(), 0, document.Count, model.Properties.Count, manifest.Parameters.ToArray(), inlined, manifest.ByReference );
 
 		return new( emitted.Text, diagnostics.ToArray(), context.TempCount, document.Count,
-			model.Properties.Count, manifest.Parameters.ToArray(), inlined );
+			model.Properties.Count, manifest.Parameters.ToArray(), inlined, manifest.ByReference );
 	}
 }

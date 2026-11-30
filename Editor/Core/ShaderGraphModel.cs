@@ -482,28 +482,115 @@ public sealed class ShaderGraphEmitContext
 		if ( e.Contains( " > ", StringComparison.Ordinal ) || e.Contains( " < ", StringComparison.Ordinal )
 			|| e.Contains( " == ", StringComparison.Ordinal ) || e.Contains( " != ", StringComparison.Ordinal )
 			|| e.Contains( " >= ", StringComparison.Ordinal ) || e.Contains( " <= ", StringComparison.Ordinal ) ) return 0;
-		// A conditional expression's type is its arm type, not its bool condition (BranchNode).
-		var question = e.IndexOf( " ? ", StringComparison.Ordinal );
+		// A conditional expression's type is the wider of its two arms, not its bool condition
+		// (BranchNode). Scan for the top-level '?' after the outer parentheses are stripped, so a
+		// parenthesised float4 ternary is declared float4 instead of falling through to scalar.
+		var question = TopLevelIndexOf( e, '?' );
 		if ( question > 0 )
 		{
-			var colon = e.IndexOf( " : ", question, StringComparison.Ordinal );
-			if ( colon > question ) return WidthOf( e[( question + 3 )..colon] );
+			var colon = TopLevelIndexOf( e, ':', question + 1 );
+			if ( colon > question )
+				return Math.Max( WidthOf( e[( question + 1 )..colon] ), WidthOf( e[( colon + 1 )..] ) );
 		}
-		var dot = e.LastIndexOf( '.' );
+		// A binary expression is as wide as its widest operand: t4 * t8.w is float4, not float1.
+		// Split on the LAST top-level operator of the loosest precedence so nested terms recurse.
+		foreach ( var operators in new[] { "+-", "*/" } )
+		{
+			var index = LastTopLevelOperator( e, operators );
+			if ( index > 0 ) return Math.Max( WidthOf( e[..index] ), WidthOf( e[( index + 1 )..] ) );
+		}
+		// The whole expression is one swizzle (t4.xyz) only when the dot is inside the first token.
+		var dot = e.IndexOf( '.' );
 		if ( dot > 0 )
 		{
 			var swizzle = e[( dot + 1 )..];
-			if ( swizzle.Length is > 0 and <= 4 && swizzle.All( c => "xyzwrgba".Contains( c ) ) ) return swizzle.Length;
+			var head = e[..dot];
+			if ( head.All( c => char.IsLetterOrDigit( c ) || c == '_' )
+				&& swizzle.Length is > 0 and <= 4 && swizzle.All( c => "xyzwrgba".Contains( c ) ) ) return swizzle.Length;
 		}
 		var token = new string( e.TakeWhile( c => char.IsLetterOrDigit( c ) || c == '_' ).ToArray() );
 		if ( tempNameTypes.TryGetValue( token, out var nodeType ) ) return WidthOfType( nodeType );
 		var parameter = manifest?.ParameterByName( token );
 		if ( parameter != null ) return WidthOfType( parameter.HlslType );
 		foreach ( var function in new[] { "saturate", "sin", "cos", "normalize", "floor", "frac", "abs", "max", "min", "pow", "lerp" } )
-			if ( e.StartsWith( function + "(", StringComparison.Ordinal ) ) return WidthOf( FirstArgument( e ) );
+			if ( e.StartsWith( function + "(", StringComparison.Ordinal ) )
+				return SplitTopLevelArguments( e ).Select( WidthOf ).DefaultIfEmpty( 1 ).Max();
 		if ( e.StartsWith( "m.WorldPosition", StringComparison.Ordinal ) || e.StartsWith( "i.vNormalWs", StringComparison.Ordinal )
 			|| e.StartsWith( "i.vPositionOs", StringComparison.Ordinal ) ) return 3;
 		return 1;
+	}
+
+	/// <summary>Top-level comma-separated arguments of a call expression, or the expression itself.</summary>
+	static IEnumerable<string> SplitTopLevelArguments( string expression )
+	{
+		var open = expression.IndexOf( '(' );
+		if ( open < 0 ) { yield return expression; yield break; }
+		var depth = 0;
+		var start = open + 1;
+		for ( var i = open; i < expression.Length; i++ )
+		{
+			var c = expression[i];
+			if ( c == '(' ) depth++;
+			else if ( c == ')' )
+			{
+				depth--;
+				if ( depth == 0 )
+				{
+					if ( i > start ) yield return expression[start..i];
+					yield break;
+				}
+			}
+			else if ( c == ',' && depth == 1 )
+			{
+				yield return expression[start..i];
+				start = i + 1;
+			}
+		}
+	}
+
+	/// <summary>
+	/// Widens <paramref name="expression"/> to <paramref name="width"/> for an HLSL call whose
+	/// arguments must share one type. A scalar broadcasts; a shorter vector is padded with 0.0.
+	/// </summary>
+	public string Widen( string expression, int width )
+	{
+		var current = WidthOf( expression );
+		if ( width <= 1 || current == width ) return expression;
+		var type = TypeFromWidth( width );
+		if ( current <= 1 ) return $"{type}( {expression} )";
+		var components = string.Join( ", ", "xyzw".Take( current ).Select( c => $"{expression}.{c}" ) );
+		var padding = string.Join( ", ", Enumerable.Repeat( "0.0", width - current ) );
+		return $"{type}( {components}{( padding.Length > 0 ? ", " + padding : "" )} )";
+	}
+
+	/// <summary>Index of <paramref name="token"/> outside any parentheses, or -1. Used for ternaries.</summary>
+	static int TopLevelIndexOf( string expression, char token, int start = 0 )
+	{
+		var depth = 0;
+		for ( var i = start; i < expression.Length; i++ )
+		{
+			var c = expression[i];
+			if ( c == '(' ) depth++;
+			else if ( c == ')' ) depth--;
+			else if ( c == token && depth == 0 ) return i;
+		}
+		return -1;
+	}
+
+	/// <summary>Index of the last top-level operator from <paramref name="operators"/>, or -1.
+	/// A leading sign is not an operator, and operators inside parentheses belong to a sub-expression.</summary>
+	static int LastTopLevelOperator( string expression, string operators )
+	{
+		var depth = 0;
+		var found = -1;
+		for ( var i = 0; i < expression.Length; i++ )
+		{
+			var c = expression[i];
+			if ( c == '(' ) depth++;
+			else if ( c == ')' ) depth--;
+			else if ( depth == 0 && i > 0 && operators.Contains( c ) ) found = i;
+		}
+		return found;
 	}
 
 	static int WidthOfType( string type )

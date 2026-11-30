@@ -25,6 +25,7 @@ public sealed class ShaderGraphManifest
 {
 	readonly List<GraphParameter> parameters = new();
 	readonly Dictionary<string, GraphParameter> byPropertyId = new( StringComparer.Ordinal );
+	readonly Dictionary<string, GraphParameter> byReference = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> usedNames = new( StringComparer.Ordinal );
 
 	public ShaderGraphManifest( IEnumerable<GraphProperty> properties )
@@ -34,10 +35,14 @@ public sealed class ShaderGraphManifest
 			var parameter = Create( property, parameters.Count );
 			parameters.Add( parameter );
 			byPropertyId.TryAdd( property.Id, parameter );
+			// A material binds by Unity property reference (e.g. _Leaf_Texture), never by graph object id.
+			if ( !string.IsNullOrEmpty( property.Reference ) ) byReference.TryAdd( property.Reference, parameter );
 		}
 	}
 
 	public IReadOnlyList<GraphParameter> Parameters => parameters;
+	/// <summary>Unity property reference -> emitted parameter. Ordinal-ignore-case; first duplicate wins.</summary>
+	public IReadOnlyDictionary<string, GraphParameter> ByReference => byReference;
 	public IReadOnlyList<string> Declarations => parameters.Select( p => p.Declaration ).ToArray();
 	public string SamplerName => "g_sAniso";
 
@@ -52,6 +57,21 @@ public sealed class ShaderGraphManifest
 		var chars = ( reference ?? string.Empty ).Where( char.IsLetterOrDigit ).ToArray();
 		if ( chars.Length == 0 ) return "Property";
 		return char.ToUpperInvariant( chars[0] ) + new string( chars.Skip( 1 ).ToArray() );
+	}
+
+	/// <summary>
+	/// The .vmat key for a texture parameter: the CreateInputTexture2D input name carried in its
+	/// declaration (e.g. TextureColor). A material binds that name, never the g_t* uniform.
+	/// </summary>
+	public static string TextureInputName( GraphParameter parameter )
+	{
+		const string opener = "CreateInputTexture2D( ";
+		var declaration = parameter?.Declaration ?? string.Empty;
+		var start = declaration.IndexOf( opener, StringComparison.Ordinal );
+		if ( start < 0 ) return string.Empty;
+		start += opener.Length;
+		var end = declaration.IndexOf( ',', start );
+		return end < 0 ? string.Empty : declaration[start..end].Trim();
 	}
 
 	GraphParameter Create( GraphProperty property, int index )

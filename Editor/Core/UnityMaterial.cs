@@ -39,6 +39,19 @@ public sealed class UnityMaterial
 		set => foliageShader = string.IsNullOrWhiteSpace( value ) ? "shaders/foliage.shader" : value.Trim();
 	}
 
+	/// <summary>
+	/// World size of one terrain splat texture repeat in s&box, in inches. The engine terrain
+	/// shader divides local position by this constant; a Unity TerrainLayer's m_TileSize is in
+	/// metres, so UVScale = tileSizeMetres * 39.37 / TerrainTileUnitsInches. Exposed for projects
+	/// that deliberately use a different engine terrain tiling.
+	/// </summary>
+	static double terrainTileUnitsInches = 32.0;
+	public static double TerrainTileUnitsInches
+	{
+		get => terrainTileUnitsInches;
+		set => terrainTileUnitsInches = value > 0 ? value : 32.0;
+	}
+
 	public Dictionary<string, string> Textures { get; } = new();
 	public Dictionary<string, double> Numbers { get; } = new();
 	public Dictionary<string, double[]> Colors { get; } = new();
@@ -172,6 +185,16 @@ public sealed class UnityMaterial
 	public bool IsShaderGraph { get; set; }
 	/// <summary>Archive asset path of the resolved .shadergraph (when present).</summary>
 	public string ShaderGraphPath { get; set; }
+	/// <summary>
+	/// The converter result UnityImport attached when ShaderGraphSettings.ConversionEnabled is on and
+	/// the graph converted. Null means no conversion was attempted or it failed, so the hand-written
+	/// route keeps this material exactly as the pre-v1.0 importer did.
+	/// </summary>
+	public ConvertedGraph ConvertedGraph { get; set; }
+	/// <summary>Project path of the generated .shader, e.g. imported/shadergraph/foliage_sg.shader.</summary>
+	public string GeneratedShaderPath { get; set; }
+	/// <summary>True only when a converted graph AND its generated shader path are both present.</summary>
+	public bool HasGeneratedShader => ConvertedGraph is { ShaderText.Length: > 0 } && !string.IsNullOrEmpty( GeneratedShaderPath );
 	/// <summary>True when this material resolves to Unity's Foliage.shadergraph.</summary>
 	public bool IsFoliageShaderGraph => IsShaderGraph
 		&& !string.IsNullOrEmpty( ShaderGraphPath )
@@ -365,20 +388,30 @@ public sealed class UnityMaterial
 	static UnityMaterial ParseTerrainLayer( string text )
 	{
 		var result = new UnityMaterial { terrainLayer = true };
-		foreach ( var (source, target) in new[] { ("m_DiffuseTexture", "_MainTex"), ("m_NormalMapTexture", "_BumpMap"), ("m_MaskMapTexture", "_MaskMap") } )
+		var tile = Regex.Match( text, @"(?m)^\s*m_TileSize:\s*\{\s*x:\s*([-+0-9.eE]+)\s*,\s*y:\s*([-+0-9.eE]+)\s*\}" );
+		if ( tile.Success
+			&& double.TryParse( tile.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var tileX )
+			&& double.TryParse( tile.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var tileY ) )
 		{
-			var line = text.Split( '\n' ).FirstOrDefault( l => l.TrimStart().StartsWith( source + ":", StringComparison.Ordinal ) );
-			if ( line != null && References( line ).FirstOrDefault() is string guid ) result.Textures[target] = guid;
+			result.Numbers["_TileSizeX"] = tileX;
+			result.Numbers["_TileSizeY"] = tileY;
+			if ( Math.Abs( tileX - tileY ) > 1e-4 )
+				result.Warnings.Add( $"Terrain layer tile size is {tileX}x{tileY} m; s&box terrain uses one UV scale, so the X size was used." );
 		}
-		foreach ( var (source, target) in new[] { ("m_Metallic", "_Metallic"), ("m_Smoothness", "_Smoothness"), ("m_NormalScale", "_BumpScale") } )
-		{
-			var match = Regex.Match( text, @"(?m)^\s*" + source + @":\s*([-+0-9.eE]+)" );
-			if ( match.Success && double.TryParse( match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value ) ) result.Numbers[target] = value;
-		}
-		result.Warnings.Add( "Terrain layer converted; review world tiling, normal strength and remapping in the terrain material editor." );
-		if ( result.Textures.ContainsKey( "_MaskMap" ) ) result.Warnings.Add( "Unity terrain mask channels need separation; packed mask was preserved as a source texture." );
-		return result;
+	foreach ( var (source, target) in new[] { ("m_DiffuseTexture", "_MainTex"), ("m_NormalMapTexture", "_BumpMap"), ("m_MaskMapTexture", "_MaskMap") } )
+	{
+		var line = text.Split( '\n' ).FirstOrDefault( l => l.TrimStart().StartsWith( source + ":", StringComparison.Ordinal ) );
+		if ( line != null && References( line ).FirstOrDefault() is string guid ) result.Textures[target] = guid;
 	}
+	foreach ( var (source, target) in new[] { ("m_Metallic", "_Metallic"), ("m_Smoothness", "_Smoothness"), ("m_NormalScale", "_BumpScale") } )
+	{
+		var match = Regex.Match( text, @"(?m)^\s*" + source + @":\s*([-+0-9.eE]+)" );
+		if ( match.Success && double.TryParse( match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value ) ) result.Numbers[target] = value;
+	}
+	result.Warnings.Add( "Terrain layer converted; review world tiling, normal strength and remapping in the terrain material editor." );
+	if ( result.Textures.ContainsKey( "_MaskMap" ) ) result.Warnings.Add( "Unity terrain mask channels need separation; packed mask was preserved as a source texture." );
+	return result;
+}
 
 	internal string ResolveTexture( Func<string, string> resolve, params string[] names ) => Texture( resolve, names );
 	string Texture( Func<string, string> resolve, params string[] names )
@@ -453,168 +486,175 @@ public sealed class UnityMaterial
 
 	public string ToVmat( Func<string, string> resolve )
 	{
-		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
+		// Water must use its source-faithful depth palette before the generated Shader Graph route:
+		// the visible water plane and the WaterBody volume share this material family, and the graph
+		// converter cannot reproduce the authored shallow/deep/vary-deep blend. Generated shaders still
+		// own every non-water graph, so v1.0 remains the default.
 		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToWaterSurfaceVmat( this, resolve );
+		// v1.0 default (Task 46): a graph that converted drives its own generated shader. With
+		// ReplaceHandPorts off the hand-written routes below stay in force, so the knob is an A/B switch.
+		if ( ShaderGraphSettings.ReplaceHandPorts && HasGeneratedShader ) return ConvertedGraphVmat( resolve );
+		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
 		// An untextured transparent Unity material is window glass; s&box draws that with its glass shader.
 		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
 
-		// Grouped, sorted sections with all shader defaults present: the on-disk shape s&box's
-		// material editor writes, so a generated material round-trips through it without churn.
-		var sections = new List<(string Name, List<(string Key, string Value)> Values)>();
-		List<(string, string)> Section( string name )
-		{
-			var values = new List<(string, string)>();
-			sections.Add( (name, values) );
-			return values;
-		}
-		var features = new List<string>();
-		void Feature( string name ) => features.Add( name );
-
-		var colorProperty = ColorProperties.FirstOrDefault( p => Textures.TryGetValue( p, out var guid ) && resolve( guid ) != null );
-		// Keep the legacy property for tint/coordinate decisions; albedo and normal get their own
-		// selections so the triplanar rule below cannot move the material's naming or UV inputs.
-		(string Property, string Path) FirstTexture( Func<string, string> resolveTexture, IEnumerable<string> properties )
-		{
-			foreach ( var property in properties )
-				if ( Textures.TryGetValue( property, out var guid ) && resolveTexture( guid ) is string path ) return (property, path);
-			return (null, null);
-		}
-		var colorSelection = FirstTexture( resolve, ColorProperties );
-		var normalSelection = FirstTexture( resolve, NormalProperties );
-		var triplanarReport = ApplyTriplanarSingleFace( resolve, ref colorSelection, ref normalSelection );
-		if ( triplanarReport != null ) Information.Add( triplanarReport );
-		var metal = channelImages.GetValueOrDefault( "metal" );
-		var emission = Texture( resolve, "_EmissionMap", "_EmissiveColorMap" );
-		// URP gates SampleEmission on the _EMISSION keyword (Shaders/Utils/Emission.hlsl; the GUI
-		// derives that keyword from globalIlluminationFlags, not from _EmissionColor). A mask or a
-		// colour without the keyword cannot glow, so no Self Illum section and no F_SELF_ILLUM.
-		// Report-only Shader Graph materials also carry stale _EmissionMap references when _EMISSION
-		// is not valid; suppress fabricated self-illumination without changing their Pipeline.
-		if ( (Urp || IsShaderGraph) && emission != null && !HasValidKeyword( "_EMISSION" ) ) emission = null;
-		if ( metal != null ) Feature( "F_METALNESS_TEXTURE 1" );
-		if ( AlphaTest ) Feature( "F_ALPHA_TEST 1" );
-		if ( Backfaces ) Feature( "F_RENDER_BACKFACES 1" );
-		if ( Translucent ) Feature( "F_TRANSLUCENT 1" );
-		if ( emission != null ) Feature( "F_SELF_ILLUM 1" );
-
-		var ao = Section( "Ambient Occlusion" );
-		ao.Add( ("g_flAmbientOcclusionDirectDiffuse", Quote( F( 0 ) )) );
-		ao.Add( ("g_flAmbientOcclusionDirectSpecular", Quote( F( 0 ) )) );
-		ao.Add( ("TextureAmbientOcclusion", Quote( channelImages.GetValueOrDefault( "ao" ) ?? Texture( resolve, "_OcclusionMap", "_Occlusion" ) ?? "materials/default/default_ao.tga" )) );
-
-		if ( AlphaTest )
-		{
-			var alpha = Section( "Alpha Test" );
-			alpha.Add( ("g_flAlphaTestReference", Quote( F( AlphaCutoff ) )) );
-			alpha.Add( ("g_flAntiAliasedEdgeStrength", Quote( F( 1 ) )) );
-		}
-
-		var color = Section( "Color" );
-		color.Add( ("g_flModelTintAmount", Quote( F( 1 ) )) );
-		var tint = new[] { 1.0, 1.0, 1.0, 1.0 };
-		if ( Colors.TryGetValue( "_BaseColor", out var baseColor ) || colorProperty == "_Diffuse" && Colors.TryGetValue( "_MainColor", out baseColor ) || Colors.TryGetValue( "_Color", out baseColor ) ) tint = baseColor;
-		if ( IsShaderGraph )
-		{
-			// M1 (confirmed by the Foliage.shadergraph Branch walk): the flat colour REPLACES
-			// albedo in Unity, while g_vColorTint MULTIPLIES TextureColor in s&box. Copying
-			// _Leaf_Base_Color / _Trunk_Base_Color as a tint over an already-coloured albedo
-			// double-darkens foliage. The no-albedo fallback is materials/default/default_color.tga,
-			// a 1x1 24-bit TGA whose single pixel is 187/187/187 (light grey, not white), so the
-			// same tint darkens that path too. Suppression is unconditional; a faithful flat-colour
-			// look would need a neutral albedo, which is not recovered Unity data. KNOWN LIMITATION:
-			// Unity's noise-modulated flat colour is not reproduced here - s&box shows the textured
-			// albedo with a white tint. That appearance difference is recorded in task.md.
-			if ( tint.Take( 3 ).All( v => Math.Abs( v - 1.0 ) < 1e-6 )
-				&& Colors.TryGetValue( "_Tint", out var sgTint ) && sgTint.Take( 3 ).Any( v => v > 0 ) )
-				tint = new[] { sgTint[0], sgTint[1], sgTint[2], sgTint[3] > 0 ? sgTint[3] : 1.0 };
-		}
-		color.Add( ("g_vColorTint", Quote( $"[{C( tint[0] )} {C( tint[1] )} {C( tint[2] )} {C( tint[3] )}]" )) );
-		color.Add( ("TextureColor", Quote( colorSelection.Path ?? "materials/default/default_color.tga" )) );
-
-		var fade = Section( "Fade" );
-		fade.Add( ("g_flFadeExponent", Quote( F( 1 ) )) );
-
-		var fog = Section( "Fog" );
-		fog.Add( ("g_bFogEnabled", Quote( "1" )) );
-
-		var metalness = Section( "Metalness" );
-		if ( metal != null ) metalness.Add( ("TextureMetalness", Quote( metal )) );
-		else metalness.Add( ("g_flMetalness", Quote( F( Remap( Number( "_Metallic", 0 ), MetalRemapMin, MetalRemapMax ) ) )) );
-
-		var normal = Section( "Normal" );
-		var normalMap = normalSelection.Path;
-		if ( normalMap != null )
-		{
-			normal.Add( ("g_flLightRangeForSelfShadowNormals", Quote( F( 0.707 ) )) );
-			// HDRP renamed Standard's _BumpScale to _NormalScale and defaults both to 1.
-			normal.Add( ("g_flNormalMapScaleFactor", Quote( F( Hdrp ? Number( "_NormalScale", Number( "_BumpScale", 1 ) ) : Number( "_BumpScale", 1 ) ) )) );
-		}
-		normal.Add( ("TextureNormal", Quote( normalMap ?? "materials/default/default_normal.tga" )) );
-
-		var roughness = Section( "Roughness" );
-		// HDRP's smoothness remap is min + (max - min) * smoothness; roughness is its complement, so a
-		// remapped scalar keeps the authored range while a remapped mask was already baked into the channel.
-		var smoothness = Remap( Math.Clamp( Number( "_Smoothness", Number( "_Glossiness", 0.5 ) ), 0, 1 ), SmoothRemapMin, SmoothRemapMax );
-		roughness.Add( ("g_flRoughnessScaleFactor", Quote( F( channelImages.ContainsKey( "rough" ) ? 1 : 1 - smoothness ) )) );
-		roughness.Add( ("TextureRoughness", Quote( channelImages.GetValueOrDefault( "rough" ) ?? "materials/default/default_rough.tga" )) );
-
-		if ( emission != null )
-		{
-			// HDRP tints emission with [HDR] _EmissiveColor and scales it with _EmissiveIntensity;
-			// _EmissionColor is Standard's field and stays (1,1,1) on HDRP materials even when the
-			// authored tint is coloured, so it is only the fallback.
-			var glow = (Hdrp ? Colors.GetValueOrDefault( "_EmissiveColor" ) : null) ?? Colors.GetValueOrDefault( "_EmissionColor", new[] { 1.0, 1.0, 1.0, 1.0 } );
-			if ( Hdrp && Number( "_UseEmissiveIntensity", 0 ) == 1 )
-			{
-				var intensity = Number( "_EmissiveIntensity", 1 );
-				glow = new[] { glow[0] * intensity, glow[1] * intensity, glow[2] * intensity, glow[3] };
-			}
-			// Unity stores an unused emission colour as black; the mask texture is the real signal,
-			// and a black tint here would silently multiply the self-illum away.
-			if ( glow.Take( 3 ).All( c => c <= 0 ) ) glow = new[] { 1.0, 1.0, 1.0, glow[3] };
-			// An HDR tint above 1 is a light source's energy. s&box keeps the same energy in
-			// g_flSelfIllumBrightness with a unit tint, which survives the colour-space round trip
-			// that an out-of-range colour channel would not.
-			var peak = glow.Take( 3 ).Max();
-			if ( peak > 1 ) glow = new[] { glow[0] / peak, glow[1] / peak, glow[2] / peak, glow[3] };
-			var illum = Section( "Self Illum" );
-			illum.Add( ("g_flSelfIllumAlbedoFactor", Quote( F( 1 ) )) );
-			illum.Add( ("g_flSelfIllumBrightness", Quote( F( peak > 1 ? peak : 0 ) )) );
-			illum.Add( ("g_flSelfIllumScale", Quote( F( 1 ) )) );
-			illum.Add( ("g_vSelfIllumOffset", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
-			illum.Add( ("g_vSelfIllumScrollSpeed", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
-			illum.Add( ("g_vSelfIllumTint", Quote( $"[{C( glow[0] )} {C( glow[1] )} {C( glow[2] )} {C( glow[3] )}]" )) );
-			illum.Add( ("TextureSelfIllumMask", Quote( emission )) );
-		}
-
-		if ( channelImages.TryGetValue( "opacity", out var opacity ) )
-		{
-			var translucent = Section( "Translucent" );
-			translucent.Add( ("TextureTranslucency", Quote( opacity )) );
-		}
-
-		var coordinates = Section( "Texture Coordinates" );
-		var scale = colorProperty != null ? textureScale.GetValueOrDefault( colorProperty ) : null;
-		var offset = colorProperty != null ? textureOffset.GetValueOrDefault( colorProperty ) : null;
-		coordinates.Add( ("g_vTexCoordOffset", Quote( $"[{F( offset?[0] ?? 0 )} {F( offset?[1] ?? 0 )}]" )) );
-		coordinates.Add( ("g_vTexCoordScale", Quote( $"[{F( scale?[0] ?? 1 )} {F( scale?[1] ?? 1 )}]" )) );
-		coordinates.Add( ("g_vTexCoordScrollSpeed", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
-
-		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( DefaultShader ) + "\n" );
-		if ( features.Count > 0 )
-		{
-			text.Append( "\n	//---- PBR ----\n" );
-			foreach ( var feature in features ) text.Append( "	" ).Append( feature ).Append( '\n' );
-		}
-		foreach ( var (name, values) in sections.OrderBy( s => s.Name, StringComparer.Ordinal ) )
-		{
-			if ( values.Count == 0 ) continue;
-			text.Append( $"\n	//---- {name} ----\n" );
-			foreach ( var (key, value) in values ) text.Append( '	' ).Append( key ).Append( ' ' ).Append( value ).Append( '\n' );
-		}
-		// The material editor writes no trailing newline after the closing brace.
-		return text.Append( '}' ).ToString();
+	// Grouped, sorted sections with all shader defaults present: the on-disk shape s&box's
+	// material editor writes, so a generated material round-trips through it without churn.
+	var sections = new List<(string Name, List<(string Key, string Value)> Values)>();
+	List<(string, string)> Section( string name )
+	{
+		var values = new List<(string, string)>();
+		sections.Add( (name, values) );
+		return values;
 	}
+	var features = new List<string>();
+	void Feature( string name ) => features.Add( name );
+
+	var colorProperty = ColorProperties.FirstOrDefault( p => Textures.TryGetValue( p, out var guid ) && resolve( guid ) != null );
+	// Keep the legacy property for tint/coordinate decisions; albedo and normal get their own
+	// selections so the triplanar rule below cannot move the material's naming or UV inputs.
+	(string Property, string Path) FirstTexture( Func<string, string> resolveTexture, IEnumerable<string> properties )
+	{
+		foreach ( var property in properties )
+			if ( Textures.TryGetValue( property, out var guid ) && resolveTexture( guid ) is string path ) return (property, path);
+		return (null, null);
+	}
+	var colorSelection = FirstTexture( resolve, ColorProperties );
+	var normalSelection = FirstTexture( resolve, NormalProperties );
+	var triplanarReport = ApplyTriplanarSingleFace( resolve, ref colorSelection, ref normalSelection );
+	if ( triplanarReport != null ) Information.Add( triplanarReport );
+	var metal = channelImages.GetValueOrDefault( "metal" );
+	var emission = Texture( resolve, "_EmissionMap", "_EmissiveColorMap" );
+	// URP gates SampleEmission on the _EMISSION keyword (Shaders/Utils/Emission.hlsl; the GUI
+	// derives that keyword from globalIlluminationFlags, not from _EmissionColor). A mask or a
+	// colour without the keyword cannot glow, so no Self Illum section and no F_SELF_ILLUM.
+	// Report-only Shader Graph materials also carry stale _EmissionMap references when _EMISSION
+	// is not valid; suppress fabricated self-illumination without changing their Pipeline.
+	if ( (Urp || IsShaderGraph) && emission != null && !HasValidKeyword( "_EMISSION" ) ) emission = null;
+	if ( metal != null ) Feature( "F_METALNESS_TEXTURE 1" );
+	if ( AlphaTest ) Feature( "F_ALPHA_TEST 1" );
+	if ( Backfaces ) Feature( "F_RENDER_BACKFACES 1" );
+	if ( Translucent ) Feature( "F_TRANSLUCENT 1" );
+	if ( emission != null ) Feature( "F_SELF_ILLUM 1" );
+
+	var ao = Section( "Ambient Occlusion" );
+	ao.Add( ("g_flAmbientOcclusionDirectDiffuse", Quote( F( 0 ) )) );
+	ao.Add( ("g_flAmbientOcclusionDirectSpecular", Quote( F( 0 ) )) );
+	ao.Add( ("TextureAmbientOcclusion", Quote( channelImages.GetValueOrDefault( "ao" ) ?? Texture( resolve, "_OcclusionMap", "_Occlusion" ) ?? "materials/default/default_ao.tga" )) );
+
+	if ( AlphaTest )
+	{
+		var alpha = Section( "Alpha Test" );
+		alpha.Add( ("g_flAlphaTestReference", Quote( F( AlphaCutoff ) )) );
+		alpha.Add( ("g_flAntiAliasedEdgeStrength", Quote( F( 1 ) )) );
+	}
+
+	var color = Section( "Color" );
+	color.Add( ("g_flModelTintAmount", Quote( F( 1 ) )) );
+	var tint = new[] { 1.0, 1.0, 1.0, 1.0 };
+	if ( Colors.TryGetValue( "_BaseColor", out var baseColor ) || colorProperty == "_Diffuse" && Colors.TryGetValue( "_MainColor", out baseColor ) || Colors.TryGetValue( "_Color", out baseColor ) ) tint = baseColor;
+	if ( IsShaderGraph )
+	{
+		// M1 (confirmed by the Foliage.shadergraph Branch walk): the flat colour REPLACES
+		// albedo in Unity, while g_vColorTint MULTIPLIES TextureColor in s&box. Copying
+		// _Leaf_Base_Color / _Trunk_Base_Color as a tint over an already-coloured albedo
+		// double-darkens foliage. The no-albedo fallback is materials/default/default_color.tga,
+		// a 1x1 24-bit TGA whose single pixel is 187/187/187 (light grey, not white), so the
+		// same tint darkens that path too. Suppression is unconditional; a faithful flat-colour
+		// look would need a neutral albedo, which is not recovered Unity data. KNOWN LIMITATION:
+		// Unity's noise-modulated flat colour is not reproduced here - s&box shows the textured
+		// albedo with a white tint. That appearance difference is recorded in task.md.
+		if ( tint.Take( 3 ).All( v => Math.Abs( v - 1.0 ) < 1e-6 )
+			&& Colors.TryGetValue( "_Tint", out var sgTint ) && sgTint.Take( 3 ).Any( v => v > 0 ) )
+			tint = new[] { sgTint[0], sgTint[1], sgTint[2], sgTint[3] > 0 ? sgTint[3] : 1.0 };
+	}
+	color.Add( ("g_vColorTint", Quote( $"[{C( tint[0] )} {C( tint[1] )} {C( tint[2] )} {C( tint[3] )}]" )) );
+	color.Add( ("TextureColor", Quote( colorSelection.Path ?? "materials/default/default_color.tga" )) );
+
+	var fade = Section( "Fade" );
+	fade.Add( ("g_flFadeExponent", Quote( F( 1 ) )) );
+
+	var fog = Section( "Fog" );
+	fog.Add( ("g_bFogEnabled", Quote( "1" )) );
+
+	var metalness = Section( "Metalness" );
+	if ( metal != null ) metalness.Add( ("TextureMetalness", Quote( metal )) );
+	else metalness.Add( ("g_flMetalness", Quote( F( Remap( Number( "_Metallic", 0 ), MetalRemapMin, MetalRemapMax ) ) )) );
+
+	var normal = Section( "Normal" );
+	var normalMap = normalSelection.Path;
+	if ( normalMap != null )
+	{
+		normal.Add( ("g_flLightRangeForSelfShadowNormals", Quote( F( 0.707 ) )) );
+		// HDRP renamed Standard's _BumpScale to _NormalScale and defaults both to 1.
+		normal.Add( ("g_flNormalMapScaleFactor", Quote( F( Hdrp ? Number( "_NormalScale", Number( "_BumpScale", 1 ) ) : Number( "_BumpScale", 1 ) ) )) );
+	}
+	normal.Add( ("TextureNormal", Quote( normalMap ?? "materials/default/default_normal.tga" )) );
+
+	var roughness = Section( "Roughness" );
+	// HDRP's smoothness remap is min + (max - min) * smoothness; roughness is its complement, so a
+	// remapped scalar keeps the authored range while a remapped mask was already baked into the channel.
+	var smoothness = Remap( Math.Clamp( Number( "_Smoothness", Number( "_Glossiness", 0.5 ) ), 0, 1 ), SmoothRemapMin, SmoothRemapMax );
+	roughness.Add( ("g_flRoughnessScaleFactor", Quote( F( channelImages.ContainsKey( "rough" ) ? 1 : 1 - smoothness ) )) );
+	roughness.Add( ("TextureRoughness", Quote( channelImages.GetValueOrDefault( "rough" ) ?? "materials/default/default_rough.tga" )) );
+
+	if ( emission != null )
+	{
+		// HDRP tints emission with [HDR] _EmissiveColor and scales it with _EmissiveIntensity;
+		// _EmissionColor is Standard's field and stays (1,1,1) on HDRP materials even when the
+		// authored tint is coloured, so it is only the fallback.
+		var glow = (Hdrp ? Colors.GetValueOrDefault( "_EmissiveColor" ) : null) ?? Colors.GetValueOrDefault( "_EmissionColor", new[] { 1.0, 1.0, 1.0, 1.0 } );
+		if ( Hdrp && Number( "_UseEmissiveIntensity", 0 ) == 1 )
+		{
+			var intensity = Number( "_EmissiveIntensity", 1 );
+			glow = new[] { glow[0] * intensity, glow[1] * intensity, glow[2] * intensity, glow[3] };
+		}
+		// Unity stores an unused emission colour as black; the mask texture is the real signal,
+		// and a black tint here would silently multiply the self-illum away.
+		if ( glow.Take( 3 ).All( c => c <= 0 ) ) glow = new[] { 1.0, 1.0, 1.0, glow[3] };
+		// An HDR tint above 1 is a light source's energy. s&box keeps the same energy in
+		// g_flSelfIllumBrightness with a unit tint, which survives the colour-space round trip
+		// that an out-of-range colour channel would not.
+		var peak = glow.Take( 3 ).Max();
+		if ( peak > 1 ) glow = new[] { glow[0] / peak, glow[1] / peak, glow[2] / peak, glow[3] };
+		var illum = Section( "Self Illum" );
+		illum.Add( ("g_flSelfIllumAlbedoFactor", Quote( F( 1 ) )) );
+		illum.Add( ("g_flSelfIllumBrightness", Quote( F( peak > 1 ? peak : 0 ) )) );
+		illum.Add( ("g_flSelfIllumScale", Quote( F( 1 ) )) );
+		illum.Add( ("g_vSelfIllumOffset", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
+		illum.Add( ("g_vSelfIllumScrollSpeed", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
+		illum.Add( ("g_vSelfIllumTint", Quote( $"[{C( glow[0] )} {C( glow[1] )} {C( glow[2] )} {C( glow[3] )}]" )) );
+		illum.Add( ("TextureSelfIllumMask", Quote( emission )) );
+	}
+
+	if ( channelImages.TryGetValue( "opacity", out var opacity ) )
+	{
+		var translucent = Section( "Translucent" );
+		translucent.Add( ("TextureTranslucency", Quote( opacity )) );
+	}
+
+	var coordinates = Section( "Texture Coordinates" );
+	var scale = colorProperty != null ? textureScale.GetValueOrDefault( colorProperty ) : null;
+	var offset = colorProperty != null ? textureOffset.GetValueOrDefault( colorProperty ) : null;
+	coordinates.Add( ("g_vTexCoordOffset", Quote( $"[{F( offset?[0] ?? 0 )} {F( offset?[1] ?? 0 )}]" )) );
+	coordinates.Add( ("g_vTexCoordScale", Quote( $"[{F( scale?[0] ?? 1 )} {F( scale?[1] ?? 1 )}]" )) );
+	coordinates.Add( ("g_vTexCoordScrollSpeed", Quote( $"[{F( 0 )} {F( 0 )}]" )) );
+
+	var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( DefaultShader ) + "\n" );
+	if ( features.Count > 0 )
+	{
+		text.Append( "\n	//---- PBR ----\n" );
+		foreach ( var feature in features ) text.Append( "	" ).Append( feature ).Append( '\n' );
+	}
+	foreach ( var (name, values) in sections.OrderBy( s => s.Name, StringComparer.Ordinal ) )
+	{
+		if ( values.Count == 0 ) continue;
+		text.Append( $"\n	//---- {name} ----\n" );
+		foreach ( var (key, value) in values ) text.Append( '	' ).Append( key ).Append( ' ' ).Append( value ).Append( '\n' );
+	}
+	// The material editor writes no trailing newline after the closing brace.
+	return text.Append( '}' ).ToString();
+}
 
 	/// <summary>
 	/// Emits a .vmat targeting FoliageShader for Unity Foliage.shadergraph materials, preserving
@@ -743,6 +783,58 @@ public sealed class UnityMaterial
 	}
 
 	/// <summary>
+	/// .vmat for a material whose Unity Shader Graph converted (v1.0): the shader line points at the
+	/// generated .shader and every converted graph property is bound by its Unity reference. A texture
+	/// property is emitted only when the material resolves a source texture, so the generated shader's
+	/// own CreateInputTexture2D default stands in otherwise; a vector property is emitted only from a
+	/// serialized colour (Unity writes vectors as x/y/z, which this parser does not recover). No
+	/// feature line is invented: the generated shader declares no F_* combos of its own.
+	/// </summary>
+	string ConvertedGraphVmat( Func<string, string> resolve )
+	{
+		var referenceByUniform = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		if ( ConvertedGraph.ParametersByReference is { } byReference )
+			foreach ( var (reference, parameter) in byReference )
+				if ( parameter != null ) referenceByUniform.TryAdd( parameter.Name, reference );
+
+		var values = new List<(string Key, string Value)>();
+		foreach ( var parameter in ConvertedGraph.Parameters ?? Array.Empty<GraphParameter>() )
+		{
+			if ( !referenceByUniform.TryGetValue( parameter.Name, out var reference ) || string.IsNullOrEmpty( reference ) ) continue;
+			if ( parameter.IsTexture )
+			{
+				var key = ShaderGraphManifest.TextureInputName( parameter );
+				if ( key.Length == 0 || !Textures.TryGetValue( reference, out var guid ) ) continue;
+				if ( resolve( guid ) is string path ) values.Add( (key, Quote( path )) );
+				continue;
+			}
+			if ( Colors.TryGetValue( reference, out var color ) && color.Length >= 4 )
+			{
+				// Unity serializes an unused colour alpha as 0; binding that verbatim would erase the
+				// uniform, so the importer's existing convention (1.0) applies. A float2/float3 uniform
+				// takes only the components its declared type has.
+				var width = parameter.HlslType switch { "float2" => 2, "float3" => 3, _ => 4 };
+				var parts = new List<string>();
+				for ( var i = 0; i < width && i < color.Length; i++ )
+					parts.Add( C( i == 3 && color[3] <= 0 ? 1.0 : color[i] ) );
+				values.Add( (parameter.Name, Quote( $"[{string.Join( " ", parts )}]" )) );
+				continue;
+			}
+			// A vector whose components were not serialized as a colour keeps the shader default.
+			if ( parameter.HlslType is not ("float" or "bool") || !Numbers.TryGetValue( reference, out var number ) ) continue;
+			values.Add( (parameter.Name, Quote( parameter.HlslType == "bool" ? (number != 0 ? "1" : "0") : F( number ) )) );
+		}
+
+		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( GeneratedShaderPath ) + "\n" );
+		if ( values.Count > 0 )
+		{
+			text.Append( "\n	//---- Shader Graph ----\n" );
+			foreach ( var (key, value) in values ) text.Append( '	' ).Append( key ).Append( ' ' ).Append( value ).Append( '\n' );
+		}
+		return text.Append( '}' ).ToString();
+	}
+
+	/// <summary>
 	/// shaders/glass.shader in the material editor's on-disk shape. Glass takes constant colours
 	/// in place of texture paths, so Unity's base colour and alpha become flat texture values.
 	/// </summary>
@@ -780,6 +872,10 @@ public sealed class UnityMaterial
 	public string ToTmat( Func<string, string> resolve )
 	{
 		// TerrainMaterial image fields are source image paths, not .vmat references.
+		var tileSizeMetres = Number( "_TileSizeX", 0 );
+		var uvScale = tileSizeMetres > 0
+			? tileSizeMetres * UnityPrefabExport.UnitsPerMetre / TerrainTileUnitsInches
+			: 1.0;
 		var values = new Dictionary<string, object>
 		{
 			["__version"] = 1,
@@ -788,25 +884,25 @@ public sealed class UnityMaterial
 			["RoughnessImage"] = "materials/default/default_rough.tga",
 			["AOImage"] = "materials/default/default_ao.tga",
 			["HeightImage"] = "materials/default/default_ao.tga",
-			["UVScale"] = 1.0,
-			["Metalness"] = Math.Clamp( Number( "_Metallic", 0 ), 0, 1 ),
-			["NormalStrength"] = Math.Clamp( Number( "_BumpScale", 1 ), 0.1, 10 ),
-			["HeightBlendStrength"] = 1.0,
-			["DisplacementScale"] = 0.0,
-			["NoTiling"] = false,
-			["__references"] = Array.Empty<object>()
-		};
-		void Set( string key, params string[] names )
-		{
-			var value = Texture( resolve, names );
-			if ( value != null ) values[key] = value;
-		}
-		Set( "AlbedoImage", "_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap" );
-		Set( "NormalImage", "_BumpMap", "_Normal", "_NormalMap" );
-		Set( "AOImage", "_OcclusionMap", "_Occlusion" );
-		Set( "HeightImage", "_ParallaxMap", "_HeightMap" );
-		foreach ( var (channel, field) in new[] { ("rough", "RoughnessImage"), ("ao", "AOImage"), ("height", "HeightImage") } )
-			if ( channelImages.TryGetValue( channel, out var image ) ) values[field] = image;
-		return JsonSerializer.Serialize( values, new JsonSerializerOptions { WriteIndented = true } );
+			["UVScale"] = uvScale,
+		["Metalness"] = Math.Clamp( Number( "_Metallic", 0 ), 0, 1 ),
+		["NormalStrength"] = Math.Clamp( Number( "_BumpScale", 1 ), 0.1, 10 ),
+		["HeightBlendStrength"] = 1.0,
+		["DisplacementScale"] = 0.0,
+		["NoTiling"] = false,
+		["__references"] = Array.Empty<object>()
+	};
+	void Set( string key, params string[] names )
+	{
+		var value = Texture( resolve, names );
+		if ( value != null ) values[key] = value;
 	}
+	Set( "AlbedoImage", "_BaseMap", "_Diffuse", "_MainTex", "_Albedo", "_BaseColorMap" );
+	Set( "NormalImage", "_BumpMap", "_Normal", "_NormalMap" );
+	Set( "AOImage", "_OcclusionMap", "_Occlusion" );
+	Set( "HeightImage", "_ParallaxMap", "_HeightMap" );
+	foreach ( var (channel, field) in new[] { ("rough", "RoughnessImage"), ("ao", "AOImage"), ("height", "HeightImage") } )
+		if ( channelImages.TryGetValue( channel, out var image ) ) values[field] = image;
+	return JsonSerializer.Serialize( values, new JsonSerializerOptions { WriteIndented = true } );
+}
 }

@@ -39,8 +39,21 @@ public static class UnityWater
 
 	// Developer-tweakable shader/material routing and visual mapping scales for WaterVolume (*.water.vmat).
 	public static string WaterVolumeShader { get; set; } = "shaders/water.shader";
-	public static double WaterSurfaceOpacityScale { get; set; } = 0.25;
-	public static double WaterSurfaceColorScale { get; set; } = 0.5;
+
+	// Which authored Unity palette feeds the body/fog/underside colours (see ResolveBodyRamp).
+	// "Depth"   - the near-depth ramp _Shallow_Color -> _Deep_Color -> _Very_Deep_Color. This is the ramp
+	//             Synty's PNB_Core/Shaders/Water.shadergraph actually declares and wires into
+	//             SurfaceDescription.BaseColor (verified by an edge trace of the .shadergraph).
+	// "Distant" - the near/far/distant ramp _Water_Near_Color -> _Water_Far_Color -> _Distant_Water_Color
+	//             blended by _Water_Near_Far_Balance, for graphs that declare that palette.
+	public static string WaterBodyPaletteSource { get; set; } = "Depth";
+
+	// Colour/opacity scales are 1.0 by default: the authors' values are fed through unchanged. The former
+	// 0.5 colour and 0.25 opacity scales were invented (no Unity source) and are removable here.
+	public static double WaterSurfaceOpacityScale { get; set; } = 1.0;
+	public static double WaterSurfaceColorScale { get; set; } = 1.0;
+	// NEW MAPPING: _Distant_Water_Intensity multiplier when the distant palette is selected.
+	public static double WaterDistantIntensityScale { get; set; } = 1.0;
 	public static double WaterRoughnessScale { get; set; } = 0.35;
 	public static double WaterDetailScaleInches { get; set; } = 450.0;
 	public static double WaterDetailSpeedScale { get; set; } = 1.0;
@@ -67,11 +80,24 @@ public static class UnityWater
 	public static double WaterMeshScrollingSpeedScale { get; set; } = 1.0;
 	public static bool WaterMeshColorUniformsAreSrgb { get; set; } = true;
 
-	/// <summary>Shared extracted Unity Water.shadergraph material parameters reused by both WaterVolume and WaterSurface emitters.</summary>
+	/// <summary>
+	/// Shared extracted Unity Water.shadergraph material parameters reused by both WaterVolume and WaterSurface emitters.
+	/// <see cref="ShallowSrgb"/>/<see cref="DeepSrgb"/>/<see cref="VeryDeepSrgb"/> are the RESOLVED body ramp from
+	/// <see cref="ResolveBodyRamp"/> (near-depth palette by default, near/far/distant when selected and present);
+	/// the Water*/Distant* fields are the raw near/far/distant reads kept for reporting and for that opt-in path.
+	/// </summary>
 	internal sealed record WaterProfile(
 		double[] ShallowSrgb,
 		double[] DeepSrgb,
 		double[] VeryDeepSrgb,
+		double[] WaterNearSrgb,
+		double[] WaterFarSrgb,
+		double[] DistantWaterSrgb,
+		double WaterNearFarBalance,
+		double WaterDistanceMultiplier,
+		double WaterDistancePower,
+		double DistantWaterIntensity,
+		bool HasDistantWaterPalette,
 		double[] ShoreFoamSrgb,
 		string NormalTexture,
 		double NormalTiling,
@@ -121,15 +147,21 @@ public static class UnityWater
 	/// <summary>Extracts all shared Water.shadergraph properties once for both volume and mesh water emitters (DRY).</summary>
 	internal static WaterProfile ExtractProfile( UnityMaterial material, Func<string, string> resolve )
 	{
-		var shallowSrgb = PickColorOr( material,
-			new[] { "_Shallow_Color", "_Water_Shallow_Color", "_Deep_Color", "_Water_Deep_Color", "_BaseColor", "_Color" },
-			0.47451, 0.54118, 0.27451 );
-		var deepSrgb = PickColorOr( material,
-			new[] { "_Deep_Color", "_Water_Deep_Color", "_Very_Deep_Color", "_Shallow_Color" },
-			0.14118, 0.33725, 0.16471 );
-		var veryDeepSrgb = PickColorOr( material,
-			new[] { "_Very_Deep_Color", "_Water_Very_Deep_Color", "_Deep_Color", "_Water_Deep_Color", "_Shallow_Color" },
-			0.14902, 0.20784, 0.12157 );
+		var bodyRamp = ResolveBodyRamp( material );
+		var shallowSrgb = bodyRamp.Shallow;
+		var deepSrgb = bodyRamp.Deep;
+		var veryDeepSrgb = bodyRamp.VeryDeep;
+
+		// Raw near/far/distant palette. Present in Synty's Water_Lake/Water_Stream/Water_Mat_Basic .mat files but
+		// declared by no Water graph, so it is dead serialized data unless WaterBodyPaletteSource selects it.
+		var waterNearSrgb = PickColorOr( material, new[] { "_Water_Near_Color" }, shallowSrgb[0], shallowSrgb[1], shallowSrgb[2] );
+		var waterFarSrgb = PickColorOr( material, new[] { "_Water_Far_Color" }, deepSrgb[0], deepSrgb[1], deepSrgb[2] );
+		var distantWaterSrgb = PickColorOr( material, new[] { "_Distant_Water_Color" }, veryDeepSrgb[0], veryDeepSrgb[1], veryDeepSrgb[2] );
+		var waterNearFarBalance = Math.Clamp( material.Number( "_Water_Near_Far_Balance", 0.0 ), 0.0, 1.0 );
+		var waterDistanceMultiplier = Math.Max( 0.0, material.Number( "_Distance_multiplier", 1.0 ) );
+		var waterDistancePower = Math.Max( 0.0, material.Number( "_Distance_power", 1.0 ) );
+		var distantWaterIntensity = Math.Max( 0.0, material.Number( "_Distant_Water_Intensity", 1.0 ) );
+
 		var shoreFoamSrgb = PickColorOr( material,
 			new[] { "_Shore_Foam_Color_Tint", "_Foam_Color", "_Shore_Wave_Color_Tint" },
 			0.61711, 0.69811, 0.56310 );
@@ -162,7 +194,11 @@ public static class UnityWater
 		var scrollingTint = PickColorOr( material, new[] { "_Scrolling_Texture_Tint", "_Top_Scroll_Color" }, 1.0, 1.0, 1.0 );
 
 		return new WaterProfile(
-			shallowSrgb, deepSrgb, veryDeepSrgb, shoreFoamSrgb,
+			shallowSrgb, deepSrgb, veryDeepSrgb,
+			waterNearSrgb, waterFarSrgb, distantWaterSrgb,
+			waterNearFarBalance, waterDistanceMultiplier, waterDistancePower, distantWaterIntensity,
+			UsesDistantWaterPalette( material ),
+			shoreFoamSrgb,
 			normalTexture, normalTiling, waterNormalTiling, normalIntensity, normalPanSpeed, waterNormalPanSpeed,
 			smoothness, shallowsOpacity, baseOpacity,
 			deepHeightMetres, veryDeepHeightMetres,
@@ -267,8 +303,10 @@ public static class UnityWater
 	{
 		var p = ExtractProfile( material, resolve );
 
-		var surfaceColor = ToScaledLinear( p.ShallowSrgb, WaterSurfaceColorScale );
-		var fogColor = ToScaledLinear( p.VeryDeepSrgb, WaterFogColorScale );
+		// Source-faithful by default: the author's sRGB colours pass through at scale 1.0 and the source alpha is
+		// carried into the .vmat instead of being forced to 0.
+		var surfaceColor = ToScaledLinearRgba( p.ShallowSrgb, WaterSurfaceColorScale );
+		var fogColor = ToScaledLinearRgba( p.VeryDeepSrgb, WaterFogColorScale );
 
 		var detailScale = Math.Clamp( WaterDetailScaleInches * (0.04 / p.WaterNormalTiling), 32.0, 4096.0 );
 		var detailSpeed = Math.Clamp( p.WaterNormalPanSpeed * WaterDetailSpeedScale, 0.0, 10.0 );
@@ -277,7 +315,7 @@ public static class UnityWater
 
 		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.92 ) ), 0.0, 1.0 );
 		var roughness = Math.Clamp( (1.0 - smoothness) * WaterRoughnessScale, 0.0, 1.0 );
-		var opacity = Math.Clamp( p.BaseOpacity * WaterSurfaceOpacityScale, 0.0, 0.85 );
+		var opacity = Math.Clamp( p.BaseOpacity * WaterSurfaceOpacityScale, 0.0, 1.0 );
 
 		var fogDepthEnd = Math.Clamp( p.DeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
 		var attenuation = Math.Clamp( WaterFogAttenuationInches, 1.0, 4096.0 );
@@ -294,7 +332,7 @@ public static class UnityWater
 			foreach ( var (k, v) in entries ) text.Append( '	' ).Append( k ).Append( ' ' ).Append( v ).Append( '\n' );
 		}
 
-		string Color4( double[] rgb ) => UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( rgb[0] )} {UnityMaterial.FormatColor( rgb[1] )} {UnityMaterial.FormatColor( rgb[2] )} {UnityMaterial.FormatColor( 0 )}]" );
+		string Color4( double[] rgba ) => UnityMaterial.Quote( $"[{UnityMaterial.FormatColor( rgba[0] )} {UnityMaterial.FormatColor( rgba[1] )} {UnityMaterial.FormatColor( rgba[2] )} {UnityMaterial.FormatColor( rgba[3] )}]" );
 
 		Section( "Detail",
 			("DetailNormal", UnityMaterial.Quote( p.NormalTexture )),
@@ -406,11 +444,9 @@ public static class UnityWater
 		var worldScaleY = Math.Max( 1e-3, Math.Abs( worldUnity.Scale[1] ) );
 		var localDepthInches = (float)Math.Clamp( targetWorldDepthInches / worldScaleY, 1.0, 16384.0 );
 
-		var deepSrgb = PickColorOr( material,
-			new[] { "_Very_Deep_Color", "_Water_Very_Deep_Color", "_Deep_Color", "_Water_Deep_Color", "_Shallow_Color" },
-			0.14902, 0.20784, 0.12157 );
-		var underwaterFog = ToScaledLinear( deepSrgb, WaterFogColorScale );
-		var underwaterFogStr = string.Join( ",", underwaterFog.Select( v => Math.Round( v, 5 ).ToString( CultureInfo.InvariantCulture ) ).Append( "1" ) );
+		// Same resolved body ramp the *.water.vmat uses, so the WaterBody's underwater fog matches its fog colour.
+		var underwaterFog = ToScaledLinearRgba( ResolveBodyRamp( material ).VeryDeep, WaterFogColorScale );
+		var underwaterFogStr = string.Join( ",", underwaterFog.Select( v => Math.Round( v, 5 ).ToString( CultureInfo.InvariantCulture ) ) );
 
 		var reflections = string.IsNullOrWhiteSpace( WaterVolumeReflections ) ? "ScreenSpace" : WaterVolumeReflections.Trim();
 		var reflectionEnv = string.IsNullOrWhiteSpace( WaterVolumeReflectionEnvironment ) ? "Sky" : WaterVolumeReflectionEnvironment.Trim();
@@ -477,12 +513,78 @@ public static class UnityWater
 		return new[] { fallbackR, fallbackG, fallbackB, 1.0 };
 	}
 
-	static double[] ToScaledLinear( double[] srgb, double scale ) => new[]
+	/// <summary>
+	/// True when the near/far/distant palette should feed the body colours. Presence alone is NOT enough: Synty's
+	/// PNB_Core/Shaders/Water.shadergraph declares only _Shallow_Color/_Deep_Color/_Very_Deep_Color and wires all
+	/// three into SurfaceDescription.BaseColor, so the _Water_Near/Far/Distant entries left in these .mat files are
+	/// stale serialized data the compiled shader never reads. A graph that genuinely declares them opts in through
+	/// WaterBodyPaletteSource.
+	/// </summary>
+	static bool UsesDistantWaterPalette( UnityMaterial material ) =>
+		material != null &&
+		string.Equals( WaterBodyPaletteSource?.Trim(), "Distant", StringComparison.OrdinalIgnoreCase ) &&
+		material.Colors.ContainsKey( "_Water_Near_Color" ) &&
+		material.Colors.ContainsKey( "_Water_Far_Color" );
+
+	/// <summary>
+	/// Resolves the three body colours both water emitters feed into s&amp;box's shallow/deep/very-deep slots.
+	/// Default is Unity's near-depth ramp (surface -> at _Deep_Height -> at _Very_Deep_Height); the near/far/distant
+	/// palette substitutes near -> near/far blend -> distant (x _Distant_Water_Intensity) when selected.
+	/// </summary>
+	static (double[] Shallow, double[] Deep, double[] VeryDeep) ResolveBodyRamp( UnityMaterial material )
+	{
+		var shallow = PickColorOr( material,
+			new[] { "_Shallow_Color", "_Water_Shallow_Color", "_Deep_Color", "_Water_Deep_Color", "_BaseColor", "_Color" },
+			0.47451, 0.54118, 0.27451 );
+		var deep = PickColorOr( material,
+			new[] { "_Deep_Color", "_Water_Deep_Color", "_Very_Deep_Color", "_Shallow_Color" },
+			0.14118, 0.33725, 0.16471 );
+		var veryDeep = PickColorOr( material,
+			new[] { "_Very_Deep_Color", "_Water_Very_Deep_Color", "_Deep_Color", "_Water_Deep_Color", "_Shallow_Color" },
+			0.14902, 0.20784, 0.12157 );
+
+		if ( !UsesDistantWaterPalette( material ) ) return (shallow, deep, veryDeep);
+
+		var near = PickColorOr( material, new[] { "_Water_Near_Color" }, shallow[0], shallow[1], shallow[2] );
+		var far = PickColorOr( material, new[] { "_Water_Far_Color" }, deep[0], deep[1], deep[2] );
+		var distant = PickColorOr( material, new[] { "_Distant_Water_Color" }, veryDeep[0], veryDeep[1], veryDeep[2] );
+		var balance = Math.Clamp( material.Number( "_Water_Near_Far_Balance", 0.0 ), 0.0, 1.0 );
+		// NEW MAPPING: _Distant_Water_Intensity has no s&box counterpart, so it scales the distant colour only.
+		var intensity = Math.Max( 0.0, material.Number( "_Distant_Water_Intensity", 1.0 ) ) * WaterDistantIntensityScale;
+		return (near, ColorMix( near, far, balance ), ScaleRgb( distant, intensity ));
+	}
+
+	static double[] ColorMix( double[] from, double[] to, double t ) => new[]
+	{
+		from[0] + (to[0] - from[0]) * t,
+		from[1] + (to[1] - from[1]) * t,
+		from[2] + (to[2] - from[2]) * t,
+		from[3] + (to[3] - from[3]) * t,
+	};
+
+	static double[] ScaleRgb( double[] rgba, double scale ) => new[]
+	{
+		Math.Clamp( rgba[0] * scale, 0.0, 1.0 ),
+		Math.Clamp( rgba[1] * scale, 0.0, 1.0 ),
+		Math.Clamp( rgba[2] * scale, 0.0, 1.0 ),
+		Math.Clamp( rgba[3], 0.0, 1.0 ),
+	};
+
+	/// <summary>
+	/// Unity sRGB colour to linear RGBA. The source alpha is carried through instead of being forced to zero:
+	/// Unity serializes an unused alpha as 0 on a Color property (Water_Mat_Basic's _Very_Deep_Color), which is an
+	/// unauthored channel rather than an opacity, so only a positive authored alpha is treated as opacity.
+	/// </summary>
+	static double[] ToScaledLinearRgba( double[] srgb, double scale ) => new[]
 	{
 		Math.Clamp( UnitySceneExport.ToLinear( Math.Clamp( srgb[0], 0, 1 ) ) * scale, 0.0, 1.0 ),
 		Math.Clamp( UnitySceneExport.ToLinear( Math.Clamp( srgb[1], 0, 1 ) ) * scale, 0.0, 1.0 ),
 		Math.Clamp( UnitySceneExport.ToLinear( Math.Clamp( srgb[2], 0, 1 ) ) * scale, 0.0, 1.0 ),
+		AlphaOf( srgb ),
 	};
+
+	static double AlphaOf( double[] srgb ) =>
+		srgb.Length >= 4 && srgb[3] > 0.0 ? Math.Clamp( srgb[3], 0.0, 1.0 ) : 1.0;
 
 	static double[] Rotate( double[] q, double[] v )
 	{

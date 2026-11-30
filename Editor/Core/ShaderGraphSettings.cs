@@ -16,8 +16,11 @@ public enum ShaderGraphUnsupportedPolicy
 /// </summary>
 public static class ShaderGraphSettings
 {
-	static bool conversionEnabled = false;
-	static bool replaceHandPorts = false;
+	// v1.0 default (Task 46): generated graph shaders are produced for every graph the import uses and
+	// their .vmat is pointed at them. Both knobs are independently settable, and ShaderGraphSettings
+	// .Disable() is the one-call way back to the pre-v1.0 hand-port route (harness: --no-shadergraph).
+	static bool conversionEnabled = true;
+	static bool replaceHandPorts = true;
 	static string generatedShaderSuffix = "_sg.shader";
 	static string generatedShaderFolder = "Imported/shadergraph";
 	static string uniformPrefix = "g_";
@@ -36,6 +39,21 @@ public static class ShaderGraphSettings
 
 	public static bool ConversionEnabled { get => conversionEnabled; set => conversionEnabled = value; }
 	public static bool ReplaceHandPorts { get => replaceHandPorts; set => replaceHandPorts = value; }
+
+	/// <summary>Restore the pre-v1.0 route in one call: no generated shader is written and every graph
+	/// material keeps its hand-written shader/vmat route. Safe to call before or between imports.</summary>
+	public static void Disable()
+	{
+		conversionEnabled = false;
+		replaceHandPorts = false;
+	}
+
+	/// <summary>Re-enable the v1.0 default: generate a shader per graph and bind generated .vmat files to it.</summary>
+	public static void Enable()
+	{
+		conversionEnabled = true;
+		replaceHandPorts = true;
+	}
 	public static string GeneratedShaderSuffix
 	{
 		get => generatedShaderSuffix;

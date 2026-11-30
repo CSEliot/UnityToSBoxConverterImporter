@@ -54,18 +54,41 @@ internal static class UnitySceneExport
 	internal static double SkyTintB { get; set; } = 0.4770;
 
 	/// <summary>
-	/// Source-authored HDRP HDRISky rotation, in degrees. Scene Settings Profile MergeV2.asset:1829-1831
-	/// authors `rotation: m_OverrideState: 1, m_Value: 23` (the baking profile agrees at :1765-1767).
-	/// This is a HARDCODED TRANSCRIPTION of that authored value, NOT a dynamic read of the Volume:
-	/// the importer's Volume reader currently carries no sky rotation field. It rotates the SkyBox2D
-	/// parent's transform, because SkyBox2D has no rotation property of its own: it consumes
-	/// Component.WorldRotation (engine Scene/Components/Render/SkyBox2D.cs:100-107). s&box yaw is Z-up:
-	/// Rotation.FromYaw(yaw) = Rotation.From(0, yaw, 0) (engine Sandbox.System/Math/Rotation.cs:202-205)
-	/// and Rotation.From with pitch=roll=0 writes z=sin(yaw/2), w=cos(yaw/2) (:170-186).
+	/// Rotation applied to the generated SkyBox2D, in degrees. ONLY a rotation the SOURCE SCENE authored
+	/// belongs here; it defaults to 0 because the importer currently cannot read one. MergeV2's HDRP
+	/// Volume authors `rotation: m_Value: 23` (Scene Settings Profile MergeV2.asset:1829-1831; the baking
+	/// profile agrees at :1765-1767), and transcribing that value into this default yawed EVERY scene -
+	/// including URP scenes that author no sky rotation at all - by 23 degrees, which is how the engine
+	/// fallback sky's baked sun ended up ~106 degrees from the scene's DirectionalLight. Reading the
+	/// Volume's sky rotation is the follow-up that lets an authored value come back through this property.
+	/// It rotates the SkyBox2D parent's transform, because SkyBox2D has no rotation property of its own:
+	/// it consumes Component.WorldRotation (engine Scene/Components/Render/SkyBox2D.cs:100-107).
+	/// s&amp;box yaw is Z-up: Rotation.FromYaw(yaw) = Rotation.From(0, yaw, 0)
+	/// (engine Sandbox.System/Math/Rotation.cs:202-205) and Rotation.From with pitch=roll=0 writes
+	/// z=sin(yaw/2), w=cos(yaw/2) (:170-186).
 	/// </summary>
-	internal static double SkyRotationDegrees { get; set; } = 23.0;
+	internal static double SkyRotationDegrees { get; set; } = 0.0;
 	/// <summary>Developer calibration offset added to <see cref="SkyRotationDegrees"/> before emitting yaw.</summary>
 	internal static double SkyRotationOffsetDegrees { get; set; } = 0.0;
+
+	/// <summary>
+	/// The generated equirect gradient sky used when the scene's authored sky cannot be converted. It is a
+	/// SUNLESS texture on purpose: the engine day sky this replaces (materials/skybox/skybox_day_01.vmat)
+	/// bakes a sun into its EXR - measured at u=0.6006, v=0.3379 (row 346 of 1024), mean luminance 145306
+	/// against a 2.3 p99.9 - so it reflects a second sun in water beside the scene's one DirectionalLight.
+	/// A gradient carries no disc, so the light is the only sun. Size is deliberately small: the gradient is
+	/// constant in longitude, so 32x16 is 512 texels that compress to a single BC7 block row.
+	/// </summary>
+	internal static int SkyGradientWidth { get; set; } = 32;
+	internal static int SkyGradientHeight { get; set; } = 16;
+	/// <summary>Row fraction of the equirect image where zenith meets ground: 0.5 is the horizon line.</summary>
+	internal static double SkyGradientHorizonFraction { get; set; } = 0.5;
+	/// <summary>
+	/// Blend exponent for the zenith-to-horizon ramp. s&amp;box's sky texture is sampled at low resolution in
+	/// reflection, so a linear ramp puts too much of the bright horizon in the upper hemisphere; 0.5 biases
+	/// the ramp toward the zenith colour the way an atmosphere's scattering profile does.
+	/// </summary>
+	internal static double SkyGradientExponent { get; set; } = 0.5;
 
 	/// <summary>
 	/// Post-processing values transcribed from the engine's default camera template
@@ -119,9 +142,13 @@ internal static class UnitySceneExport
 		public HdrpCounts Hdrp;
 		public List<string> Information;
 		public List<string> Warnings;
-		/// <summary>Generated sky material document for the scene's authored HDRI sky, or null.</summary>
+		/// <summary>Generated sky material document for the scene's authored HDRI sky or generated gradient, or null.</summary>
 		public string SkyMaterialPath;
 		public string SkyMaterialText;
+		/// <summary>Generated equirect gradient TGA for a scene whose authored sky is not convertible, or null.</summary>
+		public string SkyTexturePath;
+		public byte[] SkyTextureBytes;
+		public string SkyTextureResource;
 	}
 
 	/// <summary>
@@ -156,6 +183,149 @@ internal static class UnitySceneExport
 	/// <summary>The guid of the scene's skybox material, or an empty string.</summary>
 	internal static string SkyboxMaterialGuid( string sceneText ) => GuidOf( Field( sceneText, "m_SkyboxMaterial" ) );
 
+	/// <summary>Output paths for a scene's generated gradient sky; the .vmat sits beside the .tga it displays.</summary>
+	internal static (string Material, string Texture) SkyGradientPaths( string scenePath )
+	{
+		var texture = UnityImport.GeneratedPath( Path.ChangeExtension( scenePath, null ) + "_iup_sky_gradient.tga" );
+		return (Path.ChangeExtension( texture, ".vmat" ), texture);
+	}
+
+	/// <summary>
+	/// The three colours a generated sky interpolates, taken from what the scene itself authored, in this
+	/// order of authority:
+	/// 1. the authored skybox material's own gradient (<c>_Top_Color</c> / <c>_Bottom_Color</c>, the Synty
+	///    sky Shader Graphs), with the horizon at their midpoint;
+	/// 2. Unity's trilight ambient (m_AmbientMode 1), which is a sky/equator/ground gradient in the scene;
+	/// 3. a flat ambient (m_AmbientMode 3), where the sky colour is used for zenith and horizon and half of
+	///    it for the ground, because a flat ambient has no gradient to recover.
+	/// Values are used verbatim as Unity serialises them (sRGB 0..1) - the same convention the ambient-light
+	/// mapping above uses - and are NOT multiplied by m_AmbientIntensity, which scales illumination rather
+	/// than the sky's own colour. <c>Source</c> names the field the gradient came from for the report.
+	/// </summary>
+	static (double[] Zenith, double[] Horizon, double[] Ground, string Source) SkyGradientColours( string renderSettings, UnityAsset skybox )
+	{
+		if ( skybox != null )
+		{
+			try
+			{
+				var material = UnityMaterial.Parse( UnityImport.ReadText( skybox.Source ) );
+				if ( material.Colors.TryGetValue( "_Top_Color", out var top ) && material.Colors.TryGetValue( "_Bottom_Color", out var bottom ) )
+				{
+					var zenith = Triple( top );
+					var ground = Triple( bottom );
+					var horizon = Enumerable.Range( 0, 3 ).Select( c => (zenith[c] + ground[c]) / 2 ).ToArray();
+					return (zenith, horizon, ground, $"the skybox material's own _Top_Color/_Bottom_Color");
+				}
+			}
+			catch ( InvalidDataException ) { }
+		}
+		var sky = Triple( Vector( renderSettings, "m_AmbientSkyColor", "r", "g", "b" ).ToArray() );
+		var equator = Triple( Vector( renderSettings, "m_AmbientEquatorColor", "r", "g", "b" ).ToArray() );
+		var groundAmbient = Triple( Vector( renderSettings, "m_AmbientGroundColor", "r", "g", "b" ).ToArray() );
+		var trilight = Scalar( renderSettings, "m_AmbientMode" ) == "1";
+		// Ambient mode 0 is Unity's "skybox" mode, not a flat colour: SampleScene authors distinct
+		// equator/ground colours in that mode. Use the authored gradient whenever the three ambient
+		// colours actually differ, and fall back to flat only when they are identical.
+		var hasAmbientGradient = Enumerable.Range( 0, 3 ).Any( c =>
+		Math.Abs( equator[c] - sky[c] ) > 1e-4 || Math.Abs( groundAmbient[c] - sky[c] ) > 1e-4 );
+		return trilight || hasAmbientGradient
+		? (sky, equator, groundAmbient, "the scene's trilight ambient sky/equator/ground colours")
+		: (sky, sky, Enumerable.Range( 0, 3 ).Select( c => sky[c] / 2 ).ToArray(), "the scene's flat ambient sky colour, with the ground at half of it");
+	}
+
+	/// <summary>First three channels of an sRGB colour, clamped, defaulting to white when absent.</summary>
+	static double[] Triple( double[] colour ) => Enumerable.Range( 0, 3 )
+		.Select( c => colour.Length > c ? Math.Clamp( colour[c], 0, 1 ) : 1 ).ToArray();
+
+	/// <summary>The generated .vmat that displays <paramref name="texturePath"/> as the scene's sky.</summary>
+	internal static string SkyGradientVmat( string texturePath, out string documentPath, out string reference )
+	{
+		documentPath = Path.ChangeExtension( texturePath, ".vmat" );
+		reference = UnityImport.DocumentPath( "Imported/" + documentPath );
+		var texture = UnityImport.DocumentPath( "Imported/" + texturePath );
+		// No F_TEXTURE_FORMAT2 line: the gradient is 8-bit sRGB and its .vtex states BC7, so the compiler
+		// should take the format from the resource rather than from the BC6H hint the engine's EXR skies
+		// carry. Exposure biases are 0 because this material does not reproduce a calibrated EXR.
+		return $$"""
+			// THIS FILE IS AUTO-GENERATED
+
+			Layer0
+			{
+				shader "shaders/sky.shader"
+
+				//---- Texture ----
+				g_flBrightnessExposureBias "0.000"
+				g_flRenderOnlyExposureBias "0.000"
+				SkyTexture "{{texture}}"
+			}
+			""";
+	}
+
+	/// <summary>The .vtex resource for a generated TGA, in the same schema UnityImport writes for kept textures.</summary>
+	internal static string SkyGradientTextureResource( string texturePath ) => JsonSerializer.Serialize( new
+	{
+		Images = new[] { UnityImport.DocumentPath( "Imported/" + texturePath ) },
+		InputColorSpace = "sRGB",
+		OutputColorSpace = "sRGB",
+		OutputFormat = "BC7",
+		OutputMipAlgorithm = "Box",
+		OutputTypeString = "2D"
+	}, new JsonSerializerOptions { WriteIndented = true } );
+
+	/// <summary>
+	/// Uncompressed 32-bit BGRA TGA, top-left origin (descriptor 0x28), which is the layout s&amp;box's TGA
+	/// loader accepts and the one UnityTgaRewrite produces. Equirect: row 0 is the zenith, the horizon sits
+	/// at <see cref="SkyGradientHorizonFraction"/>, the last row is the ground. Longitude is constant, so a
+	/// generated sky has no sun disc and no seam.
+	/// </summary>
+	internal static byte[] SkyGradientTga( double[] zenith, double[] horizon, double[] ground )
+	{
+		var width = Math.Max( 4, SkyGradientWidth );
+		var height = Math.Max( 4, SkyGradientHeight );
+		var split = Math.Clamp( (int)Math.Round( SkyGradientHorizonFraction * (height - 1) ), 1, height - 2 );
+		var header = new byte[18];
+		header[2] = 2; // uncompressed true-colour
+		header[12] = (byte)(width & 0xFF); header[13] = (byte)(width >> 8);
+		header[14] = (byte)(height & 0xFF); header[15] = (byte)(height >> 8);
+		header[16] = 32; // BGRA
+		header[17] = 0x28; // top-left origin, 8 alpha bits
+		var pixels = new byte[width * height * 4];
+		for ( var y = 0; y < height; y++ )
+		{
+			double[] rgb;
+			if ( y <= split )
+			{
+				var t = split == 0 ? 1 : Math.Pow( (double)y / split, SkyGradientExponent );
+				rgb = SkyGradientMix( zenith, horizon, t );
+			}
+			else
+			{
+				var t = height - 1 == split ? 0 : (double)(y - split) / (height - 1 - split);
+				rgb = SkyGradientMix( horizon, ground, t );
+			}
+			for ( var x = 0; x < width; x++ )
+			{
+				var offset = (y * width + x) * 4;
+				pixels[offset] = SkyGradientByte( rgb[2] );
+				pixels[offset + 1] = SkyGradientByte( rgb[1] );
+				pixels[offset + 2] = SkyGradientByte( rgb[0] );
+				pixels[offset + 3] = 255;
+			}
+		}
+		var tga = new byte[header.Length + pixels.Length];
+		header.CopyTo( tga, 0 );
+		pixels.CopyTo( tga, header.Length );
+		return tga;
+	}
+
+	/// <summary>Channel-wise lerp of two sRGB triples; a missing channel falls back to the other colour's.</summary>
+	static double[] SkyGradientMix( double[] from, double[] to, double t ) =>
+		Enumerable.Range( 0, 3 )
+			.Select( c => (from.Length > c ? Math.Clamp( from[c], 0, 1 ) : 1) * (1 - t) + (to.Length > c ? Math.Clamp( to[c], 0, 1 ) : 1) * t )
+			.ToArray();
+
+	static byte SkyGradientByte( double channel ) => (byte)Math.Round( Math.Clamp( channel, 0, 1 ) * 255 );
+
 	internal static SceneResult Convert( UnityAsset scene, Context context )
 	{
 		var result = new Result();
@@ -172,6 +342,8 @@ internal static class UnitySceneExport
 		var additions = new List<(long Owner, JsonObject Entry, string Name)>();
 		int roots = 0, nested = 0, addedComponents = 0, removed = 0, skipped = 0;
 		string skyMaterialPath = null, skyMaterialText = null;
+		string skyTexturePath = null, skyTextureResource = null;
+		byte[] skyTextureBytes = null;
 
 		// 1. Roots, in Unity's order. Instances under plain objects come out of Node through their stripped transforms.
 		foreach ( var id in RootOrder( c ) )
@@ -355,6 +527,21 @@ internal static class UnitySceneExport
 
 		// 6. Sky, ambient light and fog: HDRP's Volume overrides first, then Unity's RenderSettings.
 		var pipeline = UnityVolume.ScenePipeline( c.Blocks );
+		// One sunless gradient sky, generated on demand by whichever fallback needs it. The engine day sky
+		// this replaces bakes a sun into its EXR, so any scene that fell back to it showed two suns; a
+		// gradient carries no disc and leaves the scene's one DirectionalLight as the only sun. The colours
+		// come from the scene itself (see SkyGradientColours), never from a constant.
+		var render = c.Blocks.FirstOrDefault( b => b.Type == "104" );
+		string GradientSky( string reason, UnityAsset skybox )
+		{
+			var gradient = SkyGradientColours( render?.Body ?? "", skybox );
+			( skyMaterialPath, skyTexturePath ) = SkyGradientPaths( scene.Path );
+			skyMaterialText = SkyGradientVmat( skyTexturePath, out _, out var reference );
+			skyTextureBytes = SkyGradientTga( gradient.Zenith, gradient.Horizon, gradient.Ground );
+			skyTextureResource = SkyGradientTextureResource( skyTexturePath );
+			result.Information.Add( $"{reason} A sunless gradient sky (colours from {gradient.Source}) replaces the engine day sky, whose EXR bakes a sun that would reflect beside the scene's DirectionalLight." );
+			return reference;
+		}
 		// The shared Core Volume guid is in HDRP's component table too. On a URP scene the HDRP reader
 		// must not consume those MonoBehaviours (sky/fog/exposure are HDRP profile overrides); the URP
 		// reader below owns them. HDRP and Unknown scenes keep the exact unfiltered call.
@@ -407,6 +594,7 @@ internal static class UnitySceneExport
 				skyTint = new[] { SkyTintR, SkyTintG, SkyTintB };
 				result.Information.Add( $"Authored HDRP HDRI sky {volumeSky.Texture} is displayed by generated sky material {skyReference}; exposure biases are developer-tweakable." );
 			}
+			else skyMaterial = GradientSky( "The scene's Volume declares a sky that carries no texture (procedural or gradient), which s&box cannot reproduce.", null );
 			objects.Add( SceneObject( $"{c.Key}:skybox", "2D Skybox", "skybox", Component( "Sandbox.SkyBox2D", StableGuid( $"{c.Key}:skybox:component" ), true, new()
 			{
 				["SkyIndirectLighting"] = true,
@@ -423,19 +611,23 @@ internal static class UnitySceneExport
 		{
 			result.Information.Add( "HDRP Volume fog is not emitted: the Director observed no visible fog at scene scale, and the authored Volume fog is long-range/volumetric, so it is intentionally omitted per the 2026-11-24 decision and the imported scene carries no Sandbox.Fog component." );
 		}
-		if ( c.Blocks.FirstOrDefault( b => b.Type == "104" ) is Block render )
+		if ( render != null )
 		{
 			if ( environment.Sky == null && IdOf( Field( render.Body, "m_SkyboxMaterial" ) ) != 0 )
 			{
 				var guid = GuidOf( Field( render.Body, "m_SkyboxMaterial" ) );
-				if ( !guid.Equals( BuiltInGuid, StringComparison.OrdinalIgnoreCase ) )
-					result.Information.Add( byGuid.TryGetValue( guid, out var material )
-						? $"Unity skybox material {material.Path} is not convertible to an s&box sky (its shader is not a sky shader); the default sky is used."
-						: "The scene's skybox material is not in the package; the default sky is used." );
+				var builtIn = guid.Equals( BuiltInGuid, StringComparison.OrdinalIgnoreCase );
+				var authored = !builtIn && byGuid.TryGetValue( guid, out var material ) ? material : null;
+				var reason = authored != null
+					? $"Unity skybox material {authored.Path} is not convertible to an s&box sky (its shader is not a sky shader)."
+					: builtIn
+						? "Unity's built-in Default-Skybox is a procedural sky whose tint is not serialized in the scene."
+						: "The scene's skybox material is not in the package.";
+				var gradientReference = GradientSky( reason, authored );
 				objects.Add( SceneObject( $"{c.Key}:skybox", "2D Skybox", "skybox", Component( "Sandbox.SkyBox2D", StableGuid( $"{c.Key}:skybox:component" ), true, new()
 				{
 					["SkyIndirectLighting"] = true,
-					["SkyMaterial"] = DefaultSky,
+					["SkyMaterial"] = gradientReference,
 					["Tint"] = "1,1,1,1"
 				} ), SkyTransform() ) );
 			}
@@ -647,7 +839,10 @@ internal static class UnitySceneExport
 			Information = result.Information,
 			Warnings = result.Warnings,
 			SkyMaterialPath = skyMaterialPath,
-			SkyMaterialText = skyMaterialText
+			SkyMaterialText = skyMaterialText,
+			SkyTexturePath = skyTexturePath,
+			SkyTextureBytes = skyTextureBytes,
+			SkyTextureResource = skyTextureResource
 		};
 	}
 

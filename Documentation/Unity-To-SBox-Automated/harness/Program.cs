@@ -26,13 +26,14 @@ internal static class Program
 		public const string FoldersFlag = "--folders";
 		public const string FoldersPrefix = "--folders=";
 		public const string ShaderGraphFlag = "--shadergraph";
+		public const string NoShaderGraphFlag = "--no-shadergraph";
 		public const string SubgraphsFlag = "--subgraphs";
 		public static readonly string[] HumanFlags = { "-h", "--human" };
 		public static readonly string[] HelpFlags = { "--help" };
 		public const string DefaultReportFile = "import-report.json";
 		public const char FolderSeparator = ',';
 		public const string AllFoldersAnswer = "*";
-		public const string Usage = "usage: harness [--scenes] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]\n       harness --shadergraph <file.shadergraph> [--subgraphs <dir>] <outDir>";
+		public const string Usage = "usage: harness [--scenes] [--no-shadergraph] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]\n       harness --shadergraph <file.shadergraph> [--subgraphs <dir>] <outDir>";
 
 		// Per-section output caps. int.MaxValue lists everything (the legacy/default behaviour);
 		// the human values are small so the summary stays compact. Change any of these to tune output.
@@ -65,6 +66,7 @@ internal static class Program
 		public string RequestedFolders;
 		public string ShaderGraph;
 		public string SubgraphDirectory;
+		public bool NoShaderGraph;
 		public bool IsProject;
 	}
 
@@ -114,6 +116,7 @@ internal static class Program
 				cmd.SubgraphDirectory = Path.GetFullPath( args[i] );
 			}
 			else if ( a == CliSettings.ScenesFlag ) cmd.Scenes = true;
+			else if ( a == CliSettings.NoShaderGraphFlag ) cmd.NoShaderGraph = true;
 			else if ( CliSettings.HumanFlags.Contains( a, StringComparer.Ordinal ) ) cmd.Verbosity = Verbosity.Human;
 			else if ( a.StartsWith( CliSettings.FoldersPrefix, StringComparison.Ordinal ) ) cmd.RequestedFolders = a[CliSettings.FoldersPrefix.Length..];
 			else if ( a == CliSettings.FoldersFlag )
@@ -179,6 +182,9 @@ internal static class Program
 	private static int Run( Invocation cmd )
 	{
 		if ( cmd.ShaderGraph != null ) return RunShaderGraph( cmd );
+		// v1.0 default: graph materials bind a generated shader. --no-shadergraph restores the
+		// pre-v1.0 route (no generated shader written, hand-written material routes kept).
+		if ( cmd.NoShaderGraph ) ShaderGraphSettings.Disable();
 		Directory.CreateDirectory( cmd.Assets );
 		var channelsScript = Path.Combine( AppContext.BaseDirectory, "channels.py" );
 		// Portable launcher: py -3 on Windows, python3 elsewhere (unchanged from the harness).
@@ -295,6 +301,7 @@ internal static class Program
 		Console.WriteLine( "  [report.json]           Report path (default: " + CliSettings.DefaultReportFile + " in the current directory)" );
 		Console.WriteLine( "Options:" );
 		Console.WriteLine( "  --scenes                 Also convert Unity scenes" );
+		Console.WriteLine( "  --no-shadergraph         Disable Shader Graph conversion (v1.0 default: on; generated .shader per graph)" );
 		Console.WriteLine( "  --folders A,B            Import only these immediate Assets/ subfolders (non-interactive; '*' = all)" );
 		Console.WriteLine( "  -h, --human              Human-Readable output: reduced verbosity (NOT help)" );
 		Console.WriteLine( "  --shadergraph <file>     Convert a Unity .shadergraph to VFX .shader (S1; <outDir> is the 2nd positional)" );

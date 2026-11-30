@@ -228,6 +228,83 @@ public static class UnityImport
 			}
 		}
 		var convertedMaterials = new Dictionary<string, UnityMaterial>( StringComparer.OrdinalIgnoreCase );
+		// Task 46 (S4/v1.0): one conversion per graph guid, reused by every material that names it. The
+		// cache stores null on failure so a broken graph is attempted once, never per material, and a
+		// failed conversion leaves ConvertedGraph unset so the material keeps its hand-written route.
+		var graphConversions = new Dictionary<string, ConvertedGraph>( StringComparer.OrdinalIgnoreCase );
+		var graphFailures = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		var graphMaterialCounts = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		var generatedShaderPaths = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		var generatedShaderNames = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var graphFailureReported = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		ShaderGraphSubgraphResolver graphSubgraphs = null;
+		var graphSubgraphsOpened = false;
+		string GraphAssetPath( string guid ) => shaderGraphAssetPaths.GetValueOrDefault( guid ) ?? "ShaderGraph";
+
+		ConvertedGraph ConvertGraph( string guid, string graphPath )
+		{
+			if ( graphConversions.TryGetValue( guid, out var cached ) ) return cached;
+			ConvertedGraph result = null;
+			try
+			{
+				var graph = archive.Assets.FirstOrDefault( a => a.Path.EndsWith( ".shadergraph", StringComparison.OrdinalIgnoreCase )
+					&& string.Equals( a.Guid, guid, StringComparison.OrdinalIgnoreCase ) );
+				if ( graph == null ) graphFailures[guid] = "the .shadergraph asset is not packed in the source package";
+				else
+				{
+					if ( !graphSubgraphsOpened )
+					{
+						// Subgraph guids live in .meta sidecars beside the authored assets. A .unitypackage
+						// has no such tree, so SubGraphNodes report sg-missing-subgraph instead of guessing.
+						graphSubgraphsOpened = true;
+						var root = archive.SourceDirectory == null ? null : DiskPath( archive.SourceDirectory, "Assets" );
+						if ( root != null && Directory.Exists( root ) ) graphSubgraphs = new ShaderGraphSubgraphResolver( root );
+					}
+					var text = ReadText( graph.Source, ShaderGraphSettings.MaxGraphBytes );
+					var converted = UnityShaderGraphConverter.Convert( text, Path.GetFileName( graphPath ), graphSubgraphs );
+					if ( converted.ShaderText.Length == 0 )
+					{
+						var first = converted.Diagnostics.FirstOrDefault( d => d.Code == "sg-parse-error" );
+						graphFailures[guid] = first == null
+							? "the converter produced no shader text"
+							: $"{first.Code} at node '{first.NodeId}' ({first.NodeType}): {first.Message}";
+					}
+					else result = converted;
+				}
+			}
+			catch ( Exception ex ) when ( ex is InvalidDataException or IOException or UnauthorizedAccessException )
+			{
+				graphFailures[guid] = ex.Message;
+				result = null;
+			}
+			graphConversions[guid] = result;
+			return result;
+		}
+
+		// One generated .shader per graph, named after the graph and deduped on collision. The name is
+		// lowercase like every other generated resource, so a reimport cannot create two spellings.
+		string GeneratedShaderRelative( string guid, string graphPath )
+		{
+			var stem = new string( Path.GetFileNameWithoutExtension( graphPath )
+				.Select( c => char.IsLetterOrDigit( c ) || c is '-' or '_' ? c : '_' ).ToArray() ).Trim( '_' );
+			if ( stem.Length == 0 ) stem = "ShaderGraph";
+			var name = stem + ShaderGraphSettings.GeneratedShaderSuffix;
+			if ( !generatedShaderNames.Add( name ) )
+			{
+				name = stem + "_" + guid[..Math.Min( 8, guid.Length )] + ShaderGraphSettings.GeneratedShaderSuffix;
+				if ( !generatedShaderNames.Add( name ) ) throw new InvalidDataException( $"Two Shader Graphs generate the same shader: {name}" );
+			}
+			return ShaderGraphSettings.GeneratedShaderFolder + "/" + GeneratedPath( name );
+		}
+
+		// GeneratedShaderFolder is project-relative ("Imported/shadergraph"); documents and .vmat files
+		// are staged relative to Assets/imported, so the leading Imported/ segment must not repeat.
+		string GeneratedShaderDocumentRelative( string projectPath )
+		{
+			const string imported = "Imported/";
+			return projectPath.StartsWith( imported, StringComparison.OrdinalIgnoreCase )
+				? projectPath[imported.Length..] : projectPath;
+		}
 		var waterMaterials = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 		var materialPaths = MaterialOutputPaths( plan, textureSources );
 		// Task 38, NEW MAPPING source data: a Unity !u!205 LODGroup authors screenRelativeHeight
@@ -374,6 +451,30 @@ public static class UnityImport
 							material.IsShaderGraph = true;
 							material.ShaderGraphPath = shaderGraphAssetPaths.GetValueOrDefault( material.ShaderGuid );
 						}
+						// v1.0: convert each graph once and point its materials at the generated shader. A
+						// failure is reported once per graph and leaves every one of its materials on the
+						// hand-written route; no generated .shader document is ever queued for it.
+						if ( material.IsShaderGraph && ShaderGraphSettings.ConversionEnabled && !string.IsNullOrEmpty( material.ShaderGraphPath ) )
+						{
+							var graphGuid = material.ShaderGuid;
+							graphMaterialCounts[graphGuid] = graphMaterialCounts.GetValueOrDefault( graphGuid ) + 1;
+							var converted = ConvertGraph( graphGuid, material.ShaderGraphPath );
+							if ( converted != null )
+							{
+								if ( !generatedShaderPaths.TryGetValue( graphGuid, out var shaderPath ) )
+								{
+									var projectPath = GeneratedShaderRelative( graphGuid, material.ShaderGraphPath );
+									documents.Add( (Output( GeneratedShaderDocumentRelative( projectPath ) ), converted.ShaderText) );
+									shaderPath = DocumentPath( prefix + GeneratedShaderDocumentRelative( projectPath ) );
+									generatedShaderPaths[graphGuid] = shaderPath;
+								}
+								material.ConvertedGraph = converted;
+								material.GeneratedShaderPath = shaderPath;
+							}
+							else if ( graphFailureReported.Add( graphGuid ) )
+								Issue( material.ShaderGraphPath, "sg-conversion-skipped",
+									$"Shader Graph conversion failed; every material of this graph keeps the hand-written route: {graphFailures.GetValueOrDefault( graphGuid, "unknown error" )}" );
+						}
 						if ( material.ShaderGuid != null && shaders.TryGetValue( material.ShaderGuid, out var shader ) )
 						{
 							if ( !shaderText.TryGetValue( shader.Guid, out var source ) ) shaderText[shader.Guid] = source = ReadText( shader.Source );
@@ -442,7 +543,8 @@ public static class UnityImport
 							if ( !string.IsNullOrEmpty( material.ShaderGuid ) && shaderGraphAssetPaths.TryGetValue( material.ShaderGuid, out var graphPath ) )
 								shaderGraphMaterials.Add( new UnityUrp.ShaderGraphMaterial(
 									Path.GetFileNameWithoutExtension( graphPath ), graphPath, asset.Path,
-									DocumentPath( prefix + materialPaths[asset.Guid] + ".vmat" ) ) );
+									DocumentPath( prefix + materialPaths[asset.Guid] + ".vmat" ),
+									material.HasGeneratedShader ? material.GeneratedShaderPath : null ) );
 						}
 						convertedMaterials[asset.Guid] = material;
 						if ( planned.Tmat ) { documents.Add( (Output( materialPaths[asset.Guid] + ".tmat" ), material.ToTmat( Resolve )) ); conversions++; }
@@ -950,6 +1052,14 @@ public static class UnityImport
 					documents.Add( (Output( GeneratedPath( Path.ChangeExtension( asset.Path, ".scene" ) ) ), scene.Json) );
 					if ( scene.SkyMaterialPath is { Length: > 0 } skyPath && skyMaterials.Add( skyPath ) )
 						documents.Add( (Output( skyPath ), scene.SkyMaterialText) );
+					// A generated gradient sky carries its own texture. The .vtex is written beside it in the same
+					// schema as the kept-texture resources above, so the editor has a loadable resource without
+					// needing the source project; compiling it to .vtex_c still happens in the editor.
+					if ( scene.SkyTexturePath is { Length: > 0 } gradientPath && scene.SkyTextureBytes != null )
+					{
+						File.WriteAllBytes( Output( gradientPath ), scene.SkyTextureBytes );
+						documents.Add( (Output( gradientPath + ".vtex" ), scene.SkyTextureResource) );
+					}
 					conversions++;
 					var s = scene.Statistics;
 					sceneConversions.Add( new
@@ -1078,6 +1188,22 @@ public static class UnityImport
 					information.Add( convertedTerrains.Count > 0
 						? $"URP terrain: {convertedTerrains.Count} TerrainData asset(s) and {terrainLayers} .terrainlayer material(s) converted to TerrainStorage (.terrain + .terrain_d) and .tmat."
 						: $"URP terrain: {terrainLayers} .terrainlayer material(s) converted to .tmat; Unity Terrain heightmap/control-map data is not converted to Sandbox.Terrain (serialisation UNVERIFIED); reported, not converted." );
+			}
+			// v1.0: ONE grouped conversion line per graph (generated path, node/subgraph counts, grouped
+			// diagnostic codes) or one failure line naming why the hand-written route was kept.
+			if ( graphMaterialCounts.Count > 0 )
+			{
+				var graphReport = graphMaterialCounts.Select( entry =>
+				{
+					graphConversions.TryGetValue( entry.Key, out var converted );
+					var codes = converted?.Diagnostics.Select( d => d.Code ).ToArray() ?? Array.Empty<string>();
+					return new UnityUrp.ShaderGraphConversion(
+						Path.GetFileNameWithoutExtension( GraphAssetPath( entry.Key ) ), GraphAssetPath( entry.Key ), entry.Value,
+						generatedShaderPaths.GetValueOrDefault( entry.Key ) ?? string.Empty,
+						converted?.NodesEmitted ?? 0, converted?.InlinedSubgraphCount ?? 0, codes,
+						converted == null ? graphFailures.GetValueOrDefault( entry.Key, "conversion failed" ) : null );
+				} ).ToArray();
+				information.AddRange( UnityUrp.ShaderGraphConversionReport( graphReport ) );
 			}
 			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported );
 			if ( unsupported > 0 ) information.Add( $"{unsupported} unsupported files (such as scripts) were excluded." );
