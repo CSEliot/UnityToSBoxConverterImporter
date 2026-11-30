@@ -65,6 +65,74 @@ Tree: 3c5e3502bd88c871dd08ba3f790e44c33df833cd Documentation/Unity-To-SBox-Autom
 Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.diagnostics.json
 Tree: 149026c3143c01020fc9f5b978c34b91c75a4b4f Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/unsupported-node.golden.diagnostics.json
 
+#### S2 Review 2026-11-30 16:50
+2026-11-30 16:50 - Verdict: changes required (S2a+S2b only; S1 not re-opened except golden compatibility)
+Findings:
+
+1. [Medium] `Editor/Core/ShaderGraphNodeTable.cs:21-23,32-38,48` — ten templates still call the positional `Input( node, int )` overload (Multiply, Add, Subtract, Divide, Power, Saturate, OneMinus, Lerp, Sine, BlockNode), so those inputs resolve by `m_Slots` LIST POSITION, not slot `m_Id`. Independent probe: scratch copy of `s2.shadergraph` with only Multiply `c…000f`'s `m_Slots` array reversed emitted `float t8 = 0.000000 * g_flTime;` instead of `t7 * g_flTime`, cascaded through every downstream block, and returned diagnostics `[]` — a silent value substitution. Real Foliage/Water lists happen to be in id order for these node types (0 out-of-order in both; only `Vector1Node`, which uses `Literal(node,1)`, is out of order), so this is latent, but the explicit "Input uses slot ids, not list positions" bar is not met. Fix: resolve these named inputs by `SlotId` (A=0,B=1,T=2,In=0) while keeping S1 bytes, or validate slot-list order in `ShaderGraphModelBuilder.Build` and emit `sg-unresolved-input` when it diverges. Evidence: `scratch/sg-s2-review/make_probes.py`, `.../probes/out-s2-reordered-slots/s2-reordered-slots.shader`, `.../slot_order.txt`.
+2. [Low] `Editor/Core/ShaderGraphModel.cs:314-327` (`Swizzle`) — the `.b→.z/.rgb→.xyz/.g→.y` colour-letter mapping is generic and semantically equivalent (HLSL rgba/xyzw aliases), but the whole-vector case is matched case-sensitively as `RGBA`/`XYZW`. Probe renaming the fixture's output slot names to lowercase changed `t17` to `lerp( t5.x, t6, ... )`, produced a mixed float/float4 ternary and `m.Albedo = float3( t19, t19, t19 )`, with diagnostics still `[]`; value-changing and non-compiling under a different serialization spelling. Fix: compare case-insensitively and map multi-letter rgb strings generically, or report an unknown-output diagnostic. Evidence: `.../probes/out-s2-lowercase-swizzle/s2-lowercase-swizzle.shader`.
+
+Passed gates (all independently re-run from the current working tree; evidence under `C:/Users/Eliot/AppData/Local/hermes/profiles/hermes-sbox/cache/scratch/sg-s2-review/`):
+- `build.log`: harness `Build succeeded. 0 Warning(s) 0 Error(s)`; `editor-build.log`: offline editor compile exit 0, `0 Error(s)`, 22 warnings (all pre-existing CS1570/MSB).
+- Two fresh `--shadergraph` runs each on s1/s2: exit 0; S1 sha256 = accepted `083138f8…`, `c5a1604b…`, `4f53cda1…`; S2 = `f51edb68…`, `b0834e19…`, `4f53cda1…`; all six `cmp` against goldens 0, and shader/diagnostics/manifest/stdout/stderr byte-identical between runs. Real Foliage: exit 0, `objects: 1404; nodes emitted: 156; properties: 75`, 7 `sg-unsupported-node` + 4 `sg-unsupported-block`, zero `sg-unresolved-input`.
+- Oracle re-derivation from fixture nodes/edges (`derive.txt`, independent parser `derive.py`): `_S2_Offset` (0.25,0) + UV(0)×Vector2(1,1) → `t4`, `g_tS2Map.Sample(g_sAniso,t4)` → `t5`; ColorNode `m_Color` 0.2/0.4/0.6 → `t6`, Split.G(out#2) → `t30.y`; VertexColor→Split.B(out#3) `.z` `> 0.5` → `t34`, Remap(cos time,-1..1→0..1) → `t35`, Add(t9,0.5) → `t11`, scalar Branch → `m.Opacity`; NormalVector→NormalStrength(_S2_Strength)→lerp→NormalBlend → `m.Normal = t28`. Typed blocks `m.Albedo = t19.xyz`, `m.Emission = float3(t31,t31,t31)` (scalar broadcast), `m.Roughness = 1.0 - t16`, bool `g_bS2Leaf` with `Default( 1.000000 )`; no `float3(v,v,v)` on a vector. All 25 census rows are exercised by 47 fixture nodes/52 edges. Journal's "28 Unity types" undercounts: the table has 30 template keys.
+- Probe `out-s2-sample-channels` wired sample R/G into Metallic/Occlusion: emitted `t5.x`/`t5.y`, proving channel outputs are distinct and not fixture-only. `out-unsupported-node` still reports `sg-unsupported-node` and emits a visible `float t0 = 0.000000;` stub feeding `m.Albedo`.
+- Independent Dev gate: copied `s2.golden.shader` to `<game>\zz-sg-s2-review\s2.shader`, ran `ShaderCompiler.exe -f -s` with a Windows backslash path → exit 0, `(1/1) zz-sg-s2-review\s2.shader`, `Compiled successfully in 15 seconds`, `s2.shader_c` 190,033 B; broken control (`g_bS2Leaf`→`g_flMissingUniform`) → exit 1, E30015/E39999/E40003, no `_c`. Temp folder moved to `.../zz-sg-s2-review-moved`; `game/zz-sg-s2-review` absent. Logs: `compiler-*.stdout/.stderr`.
+- Scope: `git status --short` shows no importer file or `Assets/` write from this slice, no git/editor action by the reviewer; S2 journals state NEW MAPPING / compile-only, no rendered parity claim. Reviewed sources are BOM-less (`Program.cs` retains its pre-existing CRLF).
+
+Tree hashes re-derived at review time (`git hash-object --path=<path> <path>`, HEAD e3cb68d + working tree):
+Tree: 30d18234c64cfab8e8eb01d668202bdf51c3b8ff Editor/Core/ShaderGraphModel.cs
+Tree: 5c305d56719f73054e8bf1f805a53734bb930236 Editor/Core/ShaderGraphNodeTable.cs
+Tree: 34e122ad553d65736099cbc6d9091a435f4c8720 Editor/Core/ShaderGraphEmitter.cs
+Tree: da3ca40e32ff000eca2823d48298226745acaab0 Editor/Core/ShaderGraphManifest.cs
+Tree: 3e874906f12b39bd7fe03ec1438aadeb6d0e56e5 Editor/Core/UnityShaderGraphConverter.cs
+Tree: f60c828e7c07f9b206e3b26e278c7a137ad05d5d Documentation/Unity-To-SBox-Automated/harness/Program.cs
+Tree: 443909001b14d6958e93549e4658f9104eae41fd Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.diagnostics.json
+Tree: eb5a902ae6bbdbef6cfe372c3ad6950487af08b6 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.manifest.json
+Tree: 67d121b4b15fa9f73907ab0431450a0b8d166e42 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.shadergraph
+Tree: fad145ab9db4b9b348b22d2e7ce122e1ffb2d3f7 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.diagnostics.json
+Tree: be7905ff58ae62fb0266223154f7faed59e696d1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.manifest.json
+
+#### S2 Re-check 2026-11-30 16:56
+2026-11-30 16:56 - Verdict: no further changes (S2 review findings only; settled S1/S2 evidence not reopened)
+1. [Medium] RESOLVED — `ShaderGraphNodeTable.cs:21-23,32-38,48` now calls `Input( node, new SlotId( … ) )` with A=0, B=1, T=2, In=0 and Block input=0. Fresh `--no-incremental` harness build 0 warnings/0 errors. Re-running the reversed-slot probe with the rebuilt harness emitted `float t9 = t7 * g_flTime;` (no zero substitution), `diagnostics: []`, and the shader is byte-identical to the S2 golden except the source-name header line. Evidence: `scratch/sg-s2-review/recheck-build.log`, `.../recheck-reordered/s2-reordered-slots.shader`, `.../recheck-reordered/s2-reordered-slots.diagnostics.json`.
+2. [Low] RESOLVED — `ShaderGraphModel.cs:314-332` now compares whole-vector names case-insensitively and maps any RGBA/XYZW spelling componentwise to xyzw. The lowercase-output probe now emits `float4 t17 = lerp( t5, t6, saturate( t16 ) );`, `float4 t19 = ( t0 ? t17 : t18 );`, `m.Albedo = t19.xyz;`, `m.AmbientOcclusion = t30.y;`, `diagnostics: []`; shader byte-identical to golden except the header. Compile-shape independently re-checked: copied that probe shader under `<game>\zz-sg-s2-recheck\lower.shader`, ran `ShaderCompiler.exe -f -s` with a Windows backslash path → exit 0, `(1/1)`, `Compiled successfully in 17 seconds`, `lower.shader_c` produced; folder moved to `.../zz-sg-s2-recheck-moved`, game folder absent. Evidence: `.../recheck-lower/s2-lowercase-swizzle.shader`, `.../recheck-compiler.stdout/.stderr`.
+No regressions in settled gates: two fresh conversions of s1 and s2 still exit 0; all six outputs `cmp` 0 against their unchanged goldens, with sha256 `083138f8… / c5a1604b… / 4f53cda1…` (S1) and `f51edb68… / b0834e19… / 4f53cda1…` (S2). `REVIEWED? YES!` applies only to these current bytes; `DONE? NO!` remains because S3-S5 and the Director visual sign-off are outstanding. No code, git or editor changes were made during the re-check.
+
+Tree: 472bb03b59df7a52f501ad62efcbe86246adac33 Editor/Core/ShaderGraphModel.cs
+Tree: c7d817bfbf4f37a7114e9158079ab49880ad59af Editor/Core/ShaderGraphNodeTable.cs
+Tree: 34e122ad553d65736099cbc6d9091a435f4c8720 Editor/Core/ShaderGraphEmitter.cs
+Tree: da3ca40e32ff000eca2823d48298226745acaab0 Editor/Core/ShaderGraphManifest.cs
+Tree: 3e874906f12b39bd7fe03ec1438aadeb6d0e56e5 Editor/Core/UnityShaderGraphConverter.cs
+Tree: f60c828e7c07f9b206e3b26e278c7a137ad05d5d Documentation/Unity-To-SBox-Automated/harness/Program.cs
+Tree: 443909001b14d6958e93549e4658f9104eae41fd Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.diagnostics.json
+Tree: eb5a902ae6bbdbef6cfe372c3ad6950487af08b6 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.manifest.json
+Tree: 67d121b4b15fa9f73907ab0431450a0b8d166e42 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.shadergraph
+Tree: fad145ab9db4b9b348b22d2e7ce122e1ffb2d3f7 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.diagnostics.json
+Tree: be7905ff58ae62fb0266223154f7faed59e696d1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.manifest.json
+
+#### S2 Formatting Re-check 2026-11-30 17:05
+2026-11-30 17:05 - Verdict: no further changes (formatting delta only; prior S2 verdict stands for current bytes)
+`ShaderGraphEmitter.cs:128-129` now emits `\n` for empty COMMON-helper lines instead of `"\t" + line`. Independently rebuilt the harness (`--no-incremental`: 0 warnings/0 errors) and re-ran both fixtures: S1 and S2 shader/diagnostics/manifest all `cmp` 0 against their goldens. New `s2.golden.shader` is 4,011 B with sha256 `b66d1d8753fe74b0920aa8bb05ba321875286cdc31df24b8ccd912b9147b6189`. Against the pre-format copy in scratch, exactly 2 line pairs differ (lines 27 and 39: tab-only → truly blank); 141 lines on both sides and `[line.rstrip() for line in old] == [line.rstrip() for line in new]` is True, so no token, value or structural change. `git diff --check -- <reviewed files>` exits 0 (only LF/CRLF conversion warnings), i.e. the trailing-whitespace failure is gone. `REVIEWED? YES!` retained, `DONE? NO!` retained; S3-S5 and Director visual sign-off still outstanding. No code, git or editor changes made during this re-check.
+
+Tree: 472bb03b59df7a52f501ad62efcbe86246adac33 Editor/Core/ShaderGraphModel.cs
+Tree: c7d817bfbf4f37a7114e9158079ab49880ad59af Editor/Core/ShaderGraphNodeTable.cs
+Tree: 135da5d18328a215a5ca6ffcd51695def7618b0e Editor/Core/ShaderGraphEmitter.cs
+Tree: da3ca40e32ff000eca2823d48298226745acaab0 Editor/Core/ShaderGraphManifest.cs
+Tree: 3e874906f12b39bd7fe03ec1438aadeb6d0e56e5 Editor/Core/UnityShaderGraphConverter.cs
+Tree: f60c828e7c07f9b206e3b26e278c7a137ad05d5d Documentation/Unity-To-SBox-Automated/harness/Program.cs
+Tree: 443909001b14d6958e93549e4658f9104eae41fd Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.diagnostics.json
+Tree: eb5a902ae6bbdbef6cfe372c3ad6950487af08b6 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.manifest.json
+Tree: 67d121b4b15fa9f73907ab0431450a0b8d166e42 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.shadergraph
+Tree: 5222dcc127552d7f73a239aa64a772b926956ad8 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.shader
+Tree: 0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.diagnostics.json
+Tree: be7905ff58ae62fb0266223154f7faed59e696d1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.manifest.json
+
 ## Clarification Q&A
 - 2026-11-30 03:44 Director (verbatim): "The last task (I think task 44?) was moved to archive when it should've been started instead. BEgin it, w you acting as Task Master (master.md)."
   Answered: Task 44 is resurrected into the live task set and begun under the Task Master. The archived copy stays untouched as history.

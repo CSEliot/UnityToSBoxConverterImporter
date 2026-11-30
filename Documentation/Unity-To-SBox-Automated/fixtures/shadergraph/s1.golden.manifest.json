@@ -1,0 +1,26 @@
+[
+  {
+    "Name": "g_flTint",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,10",
+    "DefaultComponents": [
+      0.5
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flTint \u003C UiGroup( \u0022ShaderGraph,10\u0022 ); Default( 0.500000 ); \u003E;"
+  },
+  {
+    "Name": "g_flOffset",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,20",
+    "DefaultComponents": [
+      0.25
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flOffset \u003C UiGroup( \u0022ShaderGraph,20\u0022 ); Default( 0.250000 ); \u003E;"
+  }
+]

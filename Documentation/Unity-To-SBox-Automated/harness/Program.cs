@@ -239,11 +239,15 @@ internal static class Program
 		var converted = UnityShaderGraphConverter.Convert( text, Path.GetFileName( cmd.ShaderGraph ) );
 		var name = Path.GetFileNameWithoutExtension( cmd.ShaderGraph );
 		var encoder = new UTF8Encoding( false );
+		// A parse-error conversion must never leave a generated shader on disk.
+		if ( converted.Diagnostics.Any( d => d.Code == "sg-parse-error" ) ) return 2;
 		Directory.CreateDirectory( cmd.Assets );
 		File.WriteAllText( Path.Combine( cmd.Assets, name + ".shader" ), converted.ShaderText, encoder );
 		// JsonSerializer uses the platform newline; golden files and generated shaders are LF.
 		var diagnostics = JsonSerializer.Serialize( converted.Diagnostics, new JsonSerializerOptions { WriteIndented = true } ).Replace( "\r\n", "\n" );
 		File.WriteAllText( Path.Combine( cmd.Assets, name + ".diagnostics.json" ), diagnostics, encoder );
+		var manifest = JsonSerializer.Serialize( converted.Parameters, new JsonSerializerOptions { WriteIndented = true } ).Replace( "\r\n", "\n" );
+		File.WriteAllText( Path.Combine( cmd.Assets, name + ".manifest.json" ), manifest, encoder );
 		Console.WriteLine( converted.ShaderText );
 		Console.WriteLine( diagnostics );
 		return 0;

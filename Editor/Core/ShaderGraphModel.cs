@@ -8,9 +8,19 @@ using System.Text.Json;
 namespace ImportUnityPackage;
 
 public sealed record ShaderGraphDiagnostic( string Code, string NodeId, string NodeType, string Message );
-public sealed record GraphProperty( string Id, string Name, string Reference, string Type, double Default );
-public sealed record GraphSlot( string Id, int SlotId, int SlotType, string OutputName, double DefaultValue );
-public sealed record GraphNode( string Id, string Type, string Name, IReadOnlyList<GraphSlot> Slots, string PropertyId, double Value, string Descriptor );
+
+/// <summary>A serialized slot m_Id, distinct from the slot's position in m_Slots (they differ in real graphs).</summary>
+public readonly record struct SlotId( int Value );
+
+public sealed record GraphProperty( string Id, string Name, string Reference, string Type, double Default,
+	IReadOnlyList<double> Components, double RangeMin, double RangeMax, bool HasRange, int FloatType, bool IsTexture );
+
+public sealed record GraphSlot( string Id, int SlotId, int SlotType, string OutputName,
+	double DefaultValue, double Value, IReadOnlyList<double> ValueComponents );
+
+public sealed record GraphNode( string Id, string Type, string Name, IReadOnlyList<GraphSlot> Slots,
+	string PropertyId, double Value, string Descriptor, int ComparisonType, int OutputChannel, int Space,
+	IReadOnlyList<double> Color );
 public sealed record GraphEdge( string FromNode, int FromSlot, string ToNode, int ToSlot );
 public sealed record GraphModel( IReadOnlyList<GraphProperty> Properties, IReadOnlyList<GraphNode> Nodes, IReadOnlyList<GraphEdge> Edges, IReadOnlyList<GraphNode> ActiveBlocks )
 {
@@ -37,8 +47,20 @@ public static class ShaderGraphModelBuilder
 			}
 			var referenceName = ShaderGraphDocument.String( obj, "m_OverrideReferenceName" );
 			if ( referenceName.Length == 0 ) referenceName = ShaderGraphDocument.String( obj, "m_DefaultReferenceName" );
-			properties.Add( new( id, ShaderGraphDocument.String( obj, "m_Name" ), referenceName,
-				ShaderGraphDocument.ShortType( obj ), ShaderGraphDocument.Number( obj, "m_Value" ) ) );
+			var type = ShaderGraphDocument.ShortType( obj );
+			var components = Components( obj, "m_Value", 4 );
+			var range = ShaderGraphDocument.Child( obj, "m_RangeValues" );
+			var min = ShaderGraphDocument.Number( range, "x" );
+			var max = ShaderGraphDocument.Number( range, "y" );
+			var valueElement = ShaderGraphDocument.Child( obj, "m_Value" );
+			var scalar = valueElement.ValueKind == JsonValueKind.True ? 1.0
+				: valueElement.ValueKind == JsonValueKind.False ? 0.0
+				: ShaderGraphDocument.Number( obj, "m_Value" );
+			if ( components.Count == 0 && type == "BooleanShaderProperty" ) components = new[] { scalar };
+			properties.Add( new( id, ShaderGraphDocument.String( obj, "m_Name" ), referenceName, type,
+				components.Count > 0 ? components[0] : scalar, components,
+				min, max, range.ValueKind == JsonValueKind.Object && max > min,
+				(int)ShaderGraphDocument.Number( obj, "m_FloatType" ), type.Contains( "Texture", StringComparison.Ordinal ) ) );
 		}
 
 		var nodes = new List<GraphNode>();
@@ -55,12 +77,18 @@ public static class ShaderGraphModelBuilder
 			{
 				var slotId = ShaderGraphDocument.Id( slotRef );
 				if ( !doc.TryGet( slotId, out var slot ) ) continue;
+				var valueComponents = Components( slot, "m_Value", 4 );
 				slots.Add( new( slotId, (int)ShaderGraphDocument.Number( slot, "m_Id" ), (int)ShaderGraphDocument.Number( slot, "m_SlotType" ),
-					ShaderGraphDocument.String( slot, "m_ShaderOutputName" ), ShaderGraphDocument.Number( slot, "m_DefaultValue" ) ) );
+					ShaderGraphDocument.String( slot, "m_ShaderOutputName" ), ShaderGraphDocument.Number( slot, "m_DefaultValue" ),
+					ShaderGraphDocument.Number( slot, "m_Value" ), valueComponents ) );
 			}
+			// ColorNode serializes m_Color as { color: { r, g, b, a }, mode: 0 } rather than m_Value.
+			var color = Components( ShaderGraphDocument.Child( ShaderGraphDocument.Child( obj, "m_Color" ), "color" ), string.Empty, 4 );
 			nodes.Add( new( id, ShaderGraphDocument.ShortType( obj ), ShaderGraphDocument.String( obj, "m_Name" ), slots,
 				ShaderGraphDocument.Id( ShaderGraphDocument.Child( obj, "m_Property" ) ), ShaderGraphDocument.Number( obj, "m_Value" ),
-				ShaderGraphDocument.String( obj, "m_SerializedDescriptor" ) ) );
+				ShaderGraphDocument.String( obj, "m_SerializedDescriptor" ),
+				(int)ShaderGraphDocument.Number( obj, "m_ComparisonType" ), (int)ShaderGraphDocument.Number( obj, "m_OutputChannel" ),
+				(int)ShaderGraphDocument.Number( obj, "m_Space" ), color ) );
 		}
 		if ( nodes.Count > ShaderGraphSettings.MaxNodesPerGraph )
 			throw new InvalidDataException( $"sg-graph-too-large: {nodes.Count} nodes exceed the {ShaderGraphSettings.MaxNodesPerGraph} node limit." );
@@ -100,6 +128,26 @@ public static class ShaderGraphModelBuilder
 		}
 		return model with { ActiveBlocks = blocks };
 	}
+
+	/// <summary>Reads scalar and x/y/z/w (or r/g/b/a) serialized vectors without assuming an array.</summary>
+	internal static IReadOnlyList<double> Components( JsonElement element, string field, int count )
+	{
+		var value = field.Length == 0 ? element : ShaderGraphDocument.Child( element, field );
+		if ( value.ValueKind == JsonValueKind.Number ) return new[] { value.GetDouble() };
+		if ( value.ValueKind != JsonValueKind.Object ) return Array.Empty<double>();
+		var result = new double[count];
+		var found = 0;
+		var keys = new[] { new[] { "x", "r" }, new[] { "y", "g" }, new[] { "z", "b" }, new[] { "w", "a" } };
+		for ( var i = 0; i < count && i < keys.Length; i++ )
+			foreach ( var key in keys[i] )
+				if ( value.TryGetProperty( key, out var component ) && component.ValueKind == JsonValueKind.Number && component.TryGetDouble( out var number ) )
+				{
+					result[i] = number;
+					found++;
+					break;
+				}
+		return found == 0 ? Array.Empty<double>() : result;
+	}
 }
 
 /// <summary>SSA emission state: declarations, HLSL lines, and node-id to temp lookup.</summary>
@@ -107,18 +155,30 @@ public sealed class ShaderGraphEmitContext
 {
 	readonly GraphModel model;
 	readonly ICollection<ShaderGraphDiagnostic> diagnostics;
+	readonly ShaderGraphManifest manifest;
 	readonly Dictionary<(string Node, int Slot), string> temps = new();
+	readonly Dictionary<(string Node, int Slot), string> boundOutputs = new();
 	readonly Dictionary<string, string> nodeTemps = new( StringComparer.Ordinal );
+	readonly Dictionary<string, string> tempTypes = new( StringComparer.Ordinal );
+	readonly Dictionary<string, string> tempNameTypes = new( StringComparer.Ordinal );
 	readonly HashSet<string> emitted = new( StringComparer.Ordinal );
 	readonly HashSet<string> visiting = new( StringComparer.Ordinal );
 	readonly HashSet<string> declared = new( StringComparer.Ordinal );
+	readonly HashSet<string> usedCommonFunctions = new( StringComparer.Ordinal );
 	readonly List<string> declarations = new();
 	readonly List<string> lines = new();
 
-	public ShaderGraphEmitContext( GraphModel model, ICollection<ShaderGraphDiagnostic> diagnostics )
+	/// <summary>S2b: common HLSL functions injected into COMMON only when a node requests them.</summary>
+	public IReadOnlyCollection<string> UsedCommonFunctions => usedCommonFunctions;
+
+	/// <summary>S2b: the emitter adds the vColor/vMeshColor interpolant pair only when needed.</summary>
+	public bool UsesVertexColor { get; private set; }
+
+	public ShaderGraphEmitContext( GraphModel model, ICollection<ShaderGraphDiagnostic> diagnostics, ShaderGraphManifest manifest = null )
 	{
 		this.model = model;
 		this.diagnostics = diagnostics;
+		this.manifest = manifest;
 	}
 
 	public IReadOnlyList<string> Declarations => declarations;
@@ -128,22 +188,67 @@ public sealed class ShaderGraphEmitContext
 
 	public string Format( double value ) => value.ToString( ShaderGraphSettings.NumericFormat, CultureInfo.InvariantCulture );
 
+	/// <summary>Index lookup, kept only for nodes whose serialized slot order is proven (A/B/Out).</summary>
 	public string Input( GraphNode node, int slotIndex )
 	{
 		if ( node == null || slotIndex < 0 || slotIndex >= node.Slots.Count ) return Format( 0 );
-		var slot = node.Slots[slotIndex];
+		return Input( node, node.Slots[slotIndex] );
+	}
+
+	/// <summary>Slot-id lookup: an edge endpoint is m_Id, not a position in m_Slots.</summary>
+	public string Input( GraphNode node, SlotId slotId )
+	{
+		if ( node == null ) return Format( 0 );
+		var slot = node.Slots.FirstOrDefault( s => s.SlotId == slotId.Value );
+		if ( slot == null )
+		{
+			diagnostics.Add( new( "sg-unresolved-input", node.Id, node.Type, $"Slot id {slotId.Value} does not exist on this node." ) );
+			return Format( 0 );
+		}
+		return Input( node, slot );
+	}
+
+	public string Input( GraphNode node, GraphSlot slot )
+	{
+		if ( node == null || slot == null ) return Format( 0 );
 		var edge = model.Edges.FirstOrDefault( e => e.ToNode == node.Id && e.ToSlot == slot.SlotId );
-		if ( edge == null ) return Format( slot.DefaultValue );
+		if ( edge == null ) return Format( slot.ValueComponents.Count > 0 ? slot.ValueComponents[0] : slot.Value );
 		var upstream = model.Node( edge.FromNode );
 		if ( upstream == null )
 		{
 			diagnostics.Add( new( "sg-unresolved-input", node.Id, node.Type, $"Input {slot.SlotId} references missing node {edge.FromNode}." ) );
 			return Format( 0 );
 		}
-		return Emit( upstream );
+		// S2b: resolve the specific upstream output slot (Split/Sample/Time have distinct expressions).
+		return Output( upstream, new SlotId( edge.FromSlot ) );
 	}
 
-	public string Emit( GraphNode node )
+	/// <summary>The authored literal lives on the input slot's m_Value, not on node.m_Value.</summary>
+	public string Literal( GraphNode node, int slotId )
+	{
+		if ( node == null ) return Format( 0 );
+		var slot = node.Slots.FirstOrDefault( s => s.SlotId == slotId );
+		if ( slot != null && slot.ValueComponents.Count > 0 ) return Format( slot.ValueComponents[0] );
+		var output = node.Slots.FirstOrDefault( s => s.SlotType == 1 );
+		if ( output != null && output.ValueComponents.Count > 0 ) return Format( output.ValueComponents[0] );
+		return Format( node.Value );
+	}
+
+	public string ColorLiteral( GraphNode node )
+	{
+		var c = node?.Color ?? Array.Empty<double>();
+		return $"float4( {Part( c, 0 )}, {Part( c, 1 )}, {Part( c, 2 )}, {Part( c, 3 )} )";
+	}
+
+	static string Part( IReadOnlyList<double> values, int index ) =>
+		FormatStatic( index < values.Count ? values[index] : 0 );
+
+	static string FormatStatic( double value ) => value.ToString( ShaderGraphSettings.NumericFormat, CultureInfo.InvariantCulture );
+
+	public string Emit( GraphNode node ) => Emit( node, null );
+
+	/// <summary>One expression temp per node; a template may request a wider type for multi-output swizzles.</summary>
+	public string Emit( GraphNode node, string type )
 	{
 		if ( nodeTemps.TryGetValue( node.Id, out var existing ) ) return existing;
 		if ( visiting.Contains( node.Id ) )
@@ -162,11 +267,284 @@ public sealed class ShaderGraphEmitContext
 		visiting.Remove( node.Id );
 
 		var temp = "t" + emitted.Count.ToString( CultureInfo.InvariantCulture );
-		lines.Add( $"{ShaderGraphSettings.DefaultPrecision} {temp} = {expression};" );
+		var declaredType = type ?? ShaderGraphNodeTable.OutputType( node.Type ) ?? TypeFromWidth( WidthOf( expression ) );
+		lines.Add( $"{declaredType} {temp} = {expression};" );
 		emitted.Add( node.Id );
 		nodeTemps[node.Id] = temp;
+		tempTypes[node.Id] = declaredType;
+		tempNameTypes[temp] = declaredType;
 		foreach ( var slot in node.Slots.Where( s => s.SlotType == 1 ) ) temps[( node.Id, slot.SlotId )] = temp;
+		BindOutputs( node, temp );
 		return temp;
+	}
+
+	/// <summary>A future node template may bind a distinct output expression without re-emitting the node.</summary>
+	public void BindOutput( GraphNode node, int slotId, string expression )
+	{
+		if ( node != null ) boundOutputs[( node.Id, slotId )] = expression;
+	}
+
+	/// <summary>Returns the output expression for one serialized slot id; multi-output nodes get distinct swizzles.</summary>
+	public string Output( GraphNode node, SlotId slotId )
+	{
+		if ( node == null ) return Format( 0 );
+		if ( boundOutputs.TryGetValue( ( node.Id, slotId.Value ), out var bound ) ) return bound;
+		var temp = Emit( node );
+		// Time outputs are semantic expressions, not swizzles; resolve them lazily so unused
+		// delta-time stubs never add diagnostics to a graph that does not read them.
+		if ( node.Type == "TimeNode" && slotId.Value >= 0 && slotId.Value <= 4 )
+			return TimeOutput( node, slotId );
+		var outputs = node.Slots.Where( s => s.SlotType == 1 ).ToArray();
+		if ( outputs.Length <= 1 ) return temp;
+		var slot = outputs.FirstOrDefault( s => s.SlotId == slotId.Value );
+		if ( slot == null ) return temp;
+		return Swizzle( temp, slot.OutputName, Array.IndexOf( outputs, slot ) );
+	}
+
+	/// <summary>Binds per-output swizzles after a node's expression temp has been emitted.</summary>
+	void BindOutputs( GraphNode node, string temp )
+	{
+		if ( node.Type == "TimeNode" ) return;
+		var outputs = node.Slots.Where( s => s.SlotType == 1 ).ToArray();
+		if ( outputs.Length <= 1 ) return;
+		for ( var i = 0; i < outputs.Length; i++ )
+			boundOutputs[( node.Id, outputs[i].SlotId )] = Swizzle( temp, outputs[i].OutputName, i );
+	}
+
+	static string Swizzle( string temp, string name, int position )
+	{
+		var spelling = ( name ?? string.Empty ).Trim();
+		// Whole-vector outputs are the temp itself; accept any case serialization.
+		if ( spelling.Length == 0 || string.Equals( spelling, "RGBA", StringComparison.OrdinalIgnoreCase )
+			|| string.Equals( spelling, "XYZW", StringComparison.OrdinalIgnoreCase ) ) return temp;
+		// Colour-letter swizzles on t<digits> temporaries trip the Dev HLSL lexer; use xyzw only.
+		var mapped = new System.Text.StringBuilder();
+		foreach ( var character in spelling )
+		{
+			var letter = char.ToLowerInvariant( character );
+			var colorIndex = "rgba".IndexOf( letter );
+			var xyzwIndex = colorIndex >= 0 ? colorIndex : "xyzw".IndexOf( letter );
+			if ( xyzwIndex < 0 ) { mapped.Clear(); break; }
+			mapped.Append( "xyzw"[xyzwIndex] );
+		}
+		if ( mapped.Length > 0 && mapped.Length <= 4 ) return temp + "." + mapped;
+		return position >= 0 && position < 4 ? temp + "." + "xyzw"[position] : temp;
+	}
+
+	/// <summary>Unity's ComparisonType enum: Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual.</summary>
+	public string ComparisonOperator( GraphNode node )
+	{
+		var op = node?.ComparisonType ?? 0;
+		return op switch
+		{
+			0 => "==",
+			1 => "!=",
+			2 => "<",
+			3 => "<=",
+			4 => ">",
+			5 => ">=",
+			_ => ReportUnknownComparison( node, op )
+		};
+	}
+
+	string ReportUnknownComparison( GraphNode node, int op )
+	{
+		diagnostics.Add( new( "sg-unsupported-node", node?.Id ?? string.Empty, node?.Type ?? "ComparisonNode",
+			$"ComparisonType {op} has no s&box mapping; '==' was emitted." ) );
+		return "==";
+	}
+
+	/// <summary>S2b literals: values are serialized on input slots (m_Value), not on node.m_Value.</summary>
+	public string SlotValue( GraphNode node, int slotId )
+	{
+		var slot = node?.Slots.FirstOrDefault( s => s.SlotId == slotId );
+		if ( slot == null ) return Format( 0 );
+		return Format( slot.ValueComponents.Count > 0 ? slot.ValueComponents[0] : slot.Value );
+	}
+
+	public string SlotComponent( GraphNode node, int slotId, int index )
+	{
+		var slot = node?.Slots.FirstOrDefault( s => s.SlotId == slotId );
+		if ( slot == null ) return Format( 0 );
+		if ( slot.ValueComponents.Count > index ) return Format( slot.ValueComponents[index] );
+		return index == 0 ? Format( slot.Value ) : Format( 0 );
+	}
+
+	public string VectorLiteral( GraphNode node, params int[] slotIds )
+	{
+		var parts = slotIds.Select( id => SlotValue( node, id ) );
+		return $"float{slotIds.Length}( {string.Join( ", ", parts )} )";
+	}
+
+	/// <summary>UV channel 0/1 maps to the two halves of the standard vTextureCoords interpolant.</summary>
+	public string UvChannel( GraphNode node )
+	{
+		var channel = node?.OutputChannel ?? 0;
+		if ( channel == 0 ) return "i.vTextureCoords.xy";
+		if ( channel == 1 ) return "i.vTextureCoords.zw";
+		diagnostics.Add( new( "sg-unsupported-node", node?.Id ?? string.Empty, node?.Type ?? "UVNode",
+			$"UV output channel {channel} has no s&box mapping; channel 0 was emitted." ) );
+		return "i.vTextureCoords.xy";
+	}
+
+	/// <summary>Time#0..2 are verified engine bindings; Unity's delta-time uniforms have no s&box equivalent.</summary>
+	public string TimeOutput( GraphNode node, SlotId slot )
+	{
+		var time = ShaderGraphSettings.TimeUniform;
+		return slot.Value switch
+		{
+			0 => time,
+			1 => $"sin( {time} )",
+			2 => $"cos( {time} )",
+			3 => TimeStub( node, slot, "Delta Time" ),
+			4 => TimeStub( node, slot, "Smooth Delta" ),
+			_ => Format( 0 )
+		};
+	}
+
+	string TimeStub( GraphNode node, SlotId slot, string label )
+	{
+		diagnostics.Add( new( "sg-unsupported-node", node?.Id ?? string.Empty, node?.Type ?? "TimeNode",
+			$"Time output '{label}' (unity_DeltaTime) has no s&box shader uniform; a zero stub was emitted." ) );
+		return Format( 0 );
+	}
+
+	public void UseCommon( string name )
+	{
+		if ( !string.IsNullOrEmpty( name ) ) usedCommonFunctions.Add( name );
+	}
+
+	public GraphNode Upstream( GraphNode node, SlotId inputSlot )
+	{
+		if ( node == null ) return null;
+		var edge = model.Edges.FirstOrDefault( e => e.ToNode == node.Id && e.ToSlot == inputSlot.Value );
+		return edge == null ? null : model.Node( edge.FromNode );
+	}
+
+	public string SamplerName => manifest?.SamplerName ?? "g_sAniso";
+
+	public string TextureNameForSample( GraphNode node )
+	{
+		var source = Upstream( node, new SlotId( 1 ) );
+		if ( source == null )
+		{
+			diagnostics.Add( new( "sg-unresolved-input", node?.Id ?? string.Empty, node?.Type ?? "SampleTexture2DNode",
+				"Texture input has no upstream PropertyNode; a zero stub was emitted." ) );
+			return Format( 0 );
+		}
+		if ( source.Type != "PropertyNode" )
+			diagnostics.Add( new( "sg-unsupported-node", source.Id, source.Type,
+				"Texture input is not a PropertyNode; the texture could not be resolved." ) );
+		return PropertyExpression( source );
+	}
+
+	public string VertexColorExpression()
+	{
+		UsesVertexColor = true;
+		return "i." + ShaderGraphSettings.VertexColorInput;
+	}
+
+	public static string NormalWorldExpression() => "i.vNormalWs";
+
+	public string PositionExpression( GraphNode node ) =>
+		( node?.Space ?? 2 ) == 0 ? "i.vPositionOs" : "m.WorldPosition";
+
+	/// <summary>Width inference for typed block assignments; 0 means untyped/bool.</summary>
+	public int WidthOf( string expression )
+	{
+		var e = ( expression ?? string.Empty ).Trim();
+		while ( e.Length > 1 && e[0] == '(' && e[^1] == ')' ) e = e[1..^1].Trim();
+		if ( e.Length == 0 ) return 0;
+		if ( e[0] == 't' && e.Skip( 1 ).All( char.IsDigit ) && tempNameTypes.TryGetValue( e, out var declared ) )
+			return WidthOfType( declared );
+		if ( e.Length > 6 && e.StartsWith( "float", StringComparison.Ordinal ) && char.IsDigit( e[5] ) && e[6] == '(' )
+			return e[5] - '0';
+		if ( e.Contains( ".Sample(", StringComparison.Ordinal ) ) return 4;
+		if ( e.Contains( " > ", StringComparison.Ordinal ) || e.Contains( " < ", StringComparison.Ordinal )
+			|| e.Contains( " == ", StringComparison.Ordinal ) || e.Contains( " != ", StringComparison.Ordinal )
+			|| e.Contains( " >= ", StringComparison.Ordinal ) || e.Contains( " <= ", StringComparison.Ordinal ) ) return 0;
+		// A conditional expression's type is its arm type, not its bool condition (BranchNode).
+		var question = e.IndexOf( " ? ", StringComparison.Ordinal );
+		if ( question > 0 )
+		{
+			var colon = e.IndexOf( " : ", question, StringComparison.Ordinal );
+			if ( colon > question ) return WidthOf( e[( question + 3 )..colon] );
+		}
+		var dot = e.LastIndexOf( '.' );
+		if ( dot > 0 )
+		{
+			var swizzle = e[( dot + 1 )..];
+			if ( swizzle.Length is > 0 and <= 4 && swizzle.All( c => "xyzwrgba".Contains( c ) ) ) return swizzle.Length;
+		}
+		var token = new string( e.TakeWhile( c => char.IsLetterOrDigit( c ) || c == '_' ).ToArray() );
+		if ( tempNameTypes.TryGetValue( token, out var nodeType ) ) return WidthOfType( nodeType );
+		var parameter = manifest?.ParameterByName( token );
+		if ( parameter != null ) return WidthOfType( parameter.HlslType );
+		foreach ( var function in new[] { "saturate", "sin", "cos", "normalize", "floor", "frac", "abs", "max", "min", "pow", "lerp" } )
+			if ( e.StartsWith( function + "(", StringComparison.Ordinal ) ) return WidthOf( FirstArgument( e ) );
+		if ( e.StartsWith( "m.WorldPosition", StringComparison.Ordinal ) || e.StartsWith( "i.vNormalWs", StringComparison.Ordinal )
+			|| e.StartsWith( "i.vPositionOs", StringComparison.Ordinal ) ) return 3;
+		return 1;
+	}
+
+	static int WidthOfType( string type )
+	{
+		if ( string.IsNullOrEmpty( type ) ) return 1;
+		if ( type.StartsWith( "float", StringComparison.Ordinal ) && type.Length > 5 && char.IsDigit( type[5] ) ) return type[5] - '0';
+		return type == "bool" ? 0 : 1;
+	}
+
+	static string FirstArgument( string expression )
+	{
+		var open = expression.IndexOf( '(' );
+		if ( open < 0 ) return expression;
+		var depth = 0;
+		for ( var i = open; i < expression.Length; i++ )
+		{
+			if ( expression[i] == '(' ) depth++;
+			else if ( expression[i] == ')' )
+			{
+				depth--;
+				if ( depth == 0 ) return expression[( open + 1 )..i];
+			}
+			else if ( expression[i] == ',' && depth == 1 ) return expression[( open + 1 )..i];
+		}
+		return expression[( open + 1 )..];
+	}
+
+	public static string TypeFromWidth( int width ) => width switch
+	{
+		0 => "bool",
+		2 => "float2",
+		3 => "float3",
+		4 => "float4",
+		_ => ShaderGraphSettings.DefaultPrecision
+	};
+
+	/// <summary>Typed float3 target: scalar broadcast, vector .xyz, no vector-in-vector construction.</summary>
+	public string AsFloat3( string expression )
+	{
+		var e = ( expression ?? string.Empty ).Trim();
+		return WidthOf( e ) switch
+		{
+			3 => e,
+			4 => e + ".xyz",
+			1 => $"float3( {e}, {e}, {e} )",
+			_ => ReportWidthMismatch( e )
+		};
+	}
+
+	public string AsScalar( string expression )
+	{
+		var e = ( expression ?? string.Empty ).Trim();
+		return WidthOf( e ) > 1 ? e + ".x" : e;
+	}
+
+	string ReportWidthMismatch( string expression )
+	{
+		diagnostics.Add( new( "sg-type-mismatch", string.Empty, "BlockNode",
+			$"Expression '{expression}' cannot be broadcast to float3; a zero stub was emitted." ) );
+		return "float3( 0.000000, 0.000000, 0.000000 )";
 	}
 
 	public string PropertyExpression( GraphNode node )
@@ -177,11 +555,22 @@ public sealed class ShaderGraphEmitContext
 			diagnostics.Add( new( "sg-unresolved-input", node.Id, node.Type, $"Property {node.PropertyId} is missing from the graph file." ) );
 			return Format( 0 );
 		}
+		if ( PipelineGlobals.Contains( property.Reference ) )
+			diagnostics.Add( new( "sg-unsupported-node", node.Id, node.Type,
+				$"Pipeline/script global '{property.Reference}' cannot be reconstructed from the graph; an opaque uniform was emitted." ) );
 		return Uniform( property );
 	}
 
+	/// <summary>Unity values supplied by C#/the pipeline; never fabricate a value for these.</summary>
+	static readonly HashSet<string> PipelineGlobals = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"_WindDirection", "_TerrainHeightMap", "_TerrainPos", "_TerrainSize", "_GaleStrength",
+		"_WindIntensity", "_Use_Global_Weather_Controller", "unity_LODFade"
+	};
+
 	string Uniform( GraphProperty property )
 	{
+		if ( manifest != null ) return manifest.UniformName( property );
 		var name = ShaderGraphSettings.UniformPrefix + "fl" + Pascal( property.Reference );
 		if ( declared.Add( name ) )
 			declarations.Add( $"{ShaderGraphSettings.DefaultPrecision} {name} < Default( {Format( property.Default )} ); UiGroup( \"ShaderGraph,{( declared.Count * 10 ).ToString( CultureInfo.InvariantCulture )}\" ); >;" );

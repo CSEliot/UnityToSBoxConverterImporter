@@ -1,0 +1,90 @@
+[
+  {
+    "Name": "g_flS2Tiling",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,10",
+    "DefaultComponents": [
+      2
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flS2Tiling \u003C UiGroup( \u0022ShaderGraph,10\u0022 ); Default( 2.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_bS2Leaf",
+    "HlslType": "bool",
+    "UiType": "CheckBox",
+    "Group": "ShaderGraph,20",
+    "DefaultComponents": [
+      1
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "bool g_bS2Leaf \u003C UiType( CheckBox ); UiGroup( \u0022ShaderGraph,20\u0022 ); Default( 1.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_vS2Offset",
+    "HlslType": "float2",
+    "UiType": "",
+    "Group": "ShaderGraph,30",
+    "DefaultComponents": [
+      0.25,
+      0
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float2 g_vS2Offset \u003C UiGroup( \u0022ShaderGraph,30\u0022 ); Default2( 0.250000, 0.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_vS2Tint",
+    "HlslType": "float3",
+    "UiType": "",
+    "Group": "ShaderGraph,40",
+    "DefaultComponents": [
+      0.8,
+      0.9,
+      1
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float3 g_vS2Tint \u003C UiGroup( \u0022ShaderGraph,40\u0022 ); Default3( 0.800000, 0.900000, 1.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_vS2Color",
+    "HlslType": "float4",
+    "UiType": "Color",
+    "Group": "ShaderGraph,50",
+    "DefaultComponents": [
+      1,
+      0.5,
+      0.25,
+      1
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float4 g_vS2Color \u003C UiType( Color ); UiGroup( \u0022ShaderGraph,50\u0022 ); Default4( 1.000000, 0.500000, 0.250000, 1.000000 ); \u003E;"
+  },
+  {
+    "Name": "g_tS2Map",
+    "HlslType": "Texture2D",
+    "UiType": "",
+    "Group": "ShaderGraph,60",
+    "DefaultComponents": [],
+    "IsTexture": true,
+    "SamplerName": "g_sAniso",
+    "Declaration": "CreateInputTexture2D( TextureS2Map, Srgb, 8, \u0022\u0022, \u0022_color\u0022, \u0022ShaderGraph,60\u0022, Default3( 1.0, 1.0, 1.0 ) );\n\tTexture2D g_tS2Map \u003C Channel( RGB, Box( TextureS2Map ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); \u003E;"
+  },
+  {
+    "Name": "g_flS2Strength",
+    "HlslType": "float",
+    "UiType": "",
+    "Group": "ShaderGraph,70",
+    "DefaultComponents": [
+      1.5
+    ],
+    "IsTexture": false,
+    "SamplerName": "",
+    "Declaration": "float g_flS2Strength \u003C UiGroup( \u0022ShaderGraph,70\u0022 ); Default( 1.500000 ); \u003E;"
+  }
+]
