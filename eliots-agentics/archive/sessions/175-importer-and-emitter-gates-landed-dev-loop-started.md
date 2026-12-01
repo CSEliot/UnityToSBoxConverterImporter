@@ -1,0 +1,5 @@
+## 2026-12-01 16:30 - importer and emitter gates landed; dev_loop started
+- Worker A landed TMAT terrain-only, content-build refusal re-queue, repair filter, sky-gradient single owner, and type-10 RLE TGA normalization; journal `06-importer-gates.md` verified.
+- Worker B hit two caps; Master took over remaining emitter gates. UV defaults, neutral stubs, features/render states/unlit path, normal maps, clip gating, hand-port allow-list, water skip, foliage shader rename, vertex-colour sRGB, SafeDivide and float4 multi-output stubs landed; journal `07-emitter-fixes.md` written.
+- Headless gates: harness 0/0 twice, OFF import 0 generated shaders / false-false-0, ON import 13 generated shaders / true-true-13, both `verify_output.py` 1634 files / 0 problems, 28 tmat, 0 tga.vtex, no water_sg, 13/13 Dev ShaderCompiler pass plus negative control, offline editor compile 22 warnings / 0 errors.
+- Default stays OFF. Starting 10-step `dev_loop.py full --execute` on Dev with 1920x1080 4-camera captures; critic, commit/push and final NTFY remain.

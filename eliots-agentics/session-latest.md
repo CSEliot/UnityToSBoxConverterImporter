@@ -23,16 +23,15 @@ P0c: ONE canonical Unity build: 6000.7.0b10 (rev 4f3c1c5c4346) / URP 17.7.0, for
 
 ## Task Master Notes
 
-## 2026-12-01 16:30 - importer and emitter gates landed; dev_loop started
-- Worker A landed TMAT terrain-only, content-build refusal re-queue, repair filter, sky-gradient single owner, and type-10 RLE TGA normalization; journal `06-importer-gates.md` verified.
-- Worker B hit two caps; Master took over remaining emitter gates. UV defaults, neutral stubs, features/render states/unlit path, normal maps, clip gating, hand-port allow-list, water skip, foliage shader rename, vertex-colour sRGB, SafeDivide and float4 multi-output stubs landed; journal `07-emitter-fixes.md` written.
-- Headless gates: harness 0/0 twice, OFF import 0 generated shaders / false-false-0, ON import 13 generated shaders / true-true-13, both `verify_output.py` 1634 files / 0 problems, 28 tmat, 0 tga.vtex, no water_sg, 13/13 Dev ShaderCompiler pass plus negative control, offline editor compile 22 warnings / 0 errors.
-- Default stays OFF. Starting 10-step `dev_loop.py full --execute` on Dev with 1920x1080 4-camera captures; critic, commit/push and final NTFY remain.
+## 2026-12-01 21:26 - Director shaders-ON feedback
+- Director feedback with shaders ON, verbatim: "No errors, good! Warnings should be addressed or we decide they're useless warnings and we build in ignores for them. The water plane shaders are animating in the wrong direction. The rocks don't fit their geometry and ... appear to be flattened into the terrain??? Wasn't there a shader mimicking wind? Is it not functioning because of the missing wind/weather simulating script?"
+- This is direct-result feedback on Tasks 44/46, so it is treated as critic findings: reopen the live tasks rather than create new ones. No default-on flip is authorized.
+- Live tree state at 21:26: Dev editor PID 19840 open, 13 generated `.shader` files and 137 generated vmat refs present, i.e. shaders ON in the Director's session. `Documentation/export-report-synty-forest-6.json` (17:58) is the fresh shaders-ON export to census.
+- Master will re-read role/task files, record the feedback, spawn a role-less session-archive pass, and ask the Director which warnings set/policy and whether to use the open editor read-only or a scratch ON import before any large test round.
+- `eliots-agentics/common.md` still carries the uncommitted Director edit with the embedded `--PYTHON...` instruction-like string; re-read, not acted on, left unstaged.
 
-## 2026-12-01 17:22 - fix cycle complete; 28463b9 pushed
-- `dev_loop.py full --execute` exited 0: green import (`unresolved=43 warnings=134 info=10224`, `verify_output.py` 1634 files / 0 problems), content compile with one known engine-side MAX_PATH failure reported and a follow-up `4 compiles, 0 failed, 0 blocked`, `editor_status` 0 errors / no unsaved changes, four distinct 1920x1080 camera captures.
-- Review Critic verdict `no further changes` on Tasks 44/46/47 with five Low advisories; all answered on their merits in `tasks/46 .../task_journal/09-critic-responses.md`. No reviewed code changed after review; 22 Tree hashes re-verified against `HEAD:28463b9` with 0 mismatches.
-- Independent visual critic: no Director symptom regression (invisible trees, black rocks, hexagon sky, duplicate water sun) and no new regression relative to the prior validated s&box baseline. Unity reference parity stays WITHHELD for Director headful sign-off; C4 near-field shadow crush is a non-blocking advisory.
-- Shader import remains default OFF. The opt-in ON path is compile-proven only; no default-on flip was made and no ON-session render capture was claimed.
-- Role file `eliots-agentics/common.md` has an uncommitted Director edit containing an embedded `--PYTHON...` instruction-like string. It was re-read, NOT acted on, and left unstaged; no worker was steered by it. Other role files are unmodified.
-- Final NTFY ping follows this note.
+## 2026-12-01 21:30 - Director answers and additional shaders-ON feedback
+- Director answers: begin fixes now; handle importer report warnings by census, fix real ones, ignore the rest with documented suppressions; use the open Dev editor read-only for logs/screenshots; no Director screenshots currently.
+- Additional Director feedback: "I can't see the fog ring. The sky/skybox is cut in half, white and blue. Which is DEFINITELY incorrect."
+- Full symptom set to investigate: water plane animation wrong direction; rocks flattened into terrain / not fitting geometry; wind shader apparently not functioning and whether missing wind/WeatherControl script is the cause; fog ring absent; sky/skybox split white/blue; importer report warnings census and disposition.
+- Tasks 44/46/47 reopened (`REVIEWED? NO! DONE? NO!`); no new task created. Default stays OFF; this is an ON-path fix round only.
