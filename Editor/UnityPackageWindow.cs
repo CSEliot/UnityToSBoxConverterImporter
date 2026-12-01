@@ -37,6 +37,7 @@ public sealed class UnityPackageWindow : Widget
 	readonly Label selection;
 	readonly Checkbox additionalTerrain;
 	readonly Checkbox importScenes;
+	readonly Checkbox importShaders;
 	readonly Button selectAll;
 	readonly Button selectNone;
 	readonly Button expandAll;
@@ -49,7 +50,17 @@ public sealed class UnityPackageWindow : Widget
 	readonly UnityAssetTree tree;
 	readonly Widget progressBar;
 	bool Busy => readTask != null || importTask != null;
-	ImportOptions Options => ImportOptions.Auto( additionalTerrain.Value, importScenes.Value );
+	ImportOptions Options
+	{
+		get
+		{
+			// Shader conversion is opt-in and the setting is process-wide, so the checkbox drives it on
+			// every read (plan refresh and the import itself) before the options are built.
+			if ( importShaders != null && importShaders.Value ) ShaderGraphSettings.Enable();
+			else ShaderGraphSettings.Disable();
+			return ImportOptions.Auto( additionalTerrain.Value, importScenes.Value );
+		}
+	}
 
 	public UnityPackageWindow() : base( null, true )
 	{
@@ -107,6 +118,9 @@ public sealed class UnityPackageWindow : Widget
 		importScenes = advanced.Layout.Add( new Checkbox( "Also import Unity scenes (.unity → .scene)" ) );
 		importScenes.ToolTip = "Writes an s&box scene for each selected Unity scene after its prefabs, models and materials are generated. Lights, cameras, skybox and fog are approximated; scripts, terrain, lightmaps and post-processing are not converted.";
 		importScenes.StateChanged += _ => RefreshSelection();
+		importShaders = advanced.Layout.Add( new Checkbox( "Import shaders (experimental Shader Graph conversion)" ) );
+		importShaders.ToolTip = "Converts each Unity Shader Graph to a generated .shader and points its material at it. Unchecked (the default, and the stable path) uses the hand-written material routes instead; leave it off unless you want to evaluate the experimental conversion.";
+		importShaders.StateChanged += _ => RefreshSelection();
 		advanced.Visible = false;
 		advancedToggle.Clicked = () => { advanced.Visible = !advanced.Visible; advancedToggle.Text = advanced.Visible ? "Advanced ▾" : "Advanced ▸"; };
 		var scope = Layout.Add( new Label( "Custom shader appearance, scripts, terrain and lightmaps are not reproduced. Further conversion issues appear in the import report." ) );
@@ -462,7 +476,7 @@ public sealed class UnityPackageWindow : Widget
 	void RefreshSelection()
 	{
 		if ( confirm == null ) return;
-		browse.Enabled = browseFolder.Enabled = tree.Enabled = additionalTerrain.Enabled = importScenes.Enabled = advancedToggle.Enabled = !Busy;
+		browse.Enabled = browseFolder.Enabled = tree.Enabled = additionalTerrain.Enabled = importScenes.Enabled = importShaders.Enabled = advancedToggle.Enabled = !Busy;
 		selectAll.Enabled = selectNone.Enabled = expandAll.Enabled = collapseAll.Enabled = !Busy && archive != null;
 		expandLayer.Enabled = collapseLayer.Enabled = !Busy && archive != null;
 		cancel.Enabled = !Busy || cancellation?.IsCancellationRequested != true;

@@ -1214,6 +1214,7 @@ public static class UnityImport
 			{
 				Package = Path.GetFileName( archive.FileName ), Assets = selected.Length, Converted = conversions,
 				Files = files.ToArray(), Unresolved = issues,
+				ShaderGraphConversion = new { ShaderGraphSettings.ConversionEnabled, ShaderGraphSettings.ReplaceHandPorts, GeneratedShaders = generatedShaderPaths.Count },
 				TextureProcessing = new { ChannelsGenerated = channelRequests.Count, SourceDecodes = channelRequests.Select( r => r.Source ).Distinct().Count(), ElapsedMilliseconds = channelTimer.ElapsedMilliseconds },
 				Selection = plan.Assets.Select( a => new { Source = a.Asset.Path, a.Explicit, a.OutputLabel,
 					RequiredBy = a.RequiredBy.Select( d => new { Source = d.Asset.Path, d.Reason } ).ToArray() } ).ToArray(),

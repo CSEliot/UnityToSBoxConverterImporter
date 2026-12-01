@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? NO! DONE? NO! WORKER: MASTER OTHER: LOD3, water color and sky fixes dispatched 2026-11-30; terrain scale queued after shader worker.
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? NO! DONE? NO! WORKER: MASTER OTHER: Reopened 2026-12-01: terrain passed, but trees/rocks/sky regressed with shader v1 ON; default OFF and toggle pending.

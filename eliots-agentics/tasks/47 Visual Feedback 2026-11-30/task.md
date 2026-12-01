@@ -26,6 +26,12 @@ Direct-result items must be diagnosed against the current importer output and fi
 
 ### Work Review
 
+## 2026-12-01 Director feedback (reopened)
+
+"Everything except terrain is fucked. ... Cant see trees. Rocks are black. Sky has weird hexagon sun shader thing."
+
+Terrain UV scale is the only passing item. Trees, rocks, and sky regressed with shader v1 ON; default OFF and an Import shaders toggle are pending. Ten parallel subagents are investigating the same failures from independent angles.
+
 ## Clarification Q&A
 - 2026-11-30 Director feedback recorded verbatim above. Direct-result items are treated as critic findings; new-work items become tasks.
 

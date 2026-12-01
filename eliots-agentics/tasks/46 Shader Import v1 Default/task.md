@@ -17,6 +17,14 @@ Task 44 S1-S3 built and reviewed the engine-free converter: parser/IR, emitter/m
 
 ### Work Review
 
+## 2026-12-01 Director rejection (reopened)
+
+"Everything except terrain is fucked. Offer a "import shaders" toggle so we can test. ... Cant see trees. Rocks are black. Sky has weird hexagon sun shader thing."
+
+Action: shader conversion defaults to OFF; experimental import becomes opt-in via editor "Import shaders" checkbox and harness `--import-shaders`. Ten parallel subagents are investigating trees, black rocks, hexagon sky, broad material regression, and runtime shader errors. Task 48 was moved aside; this task and Task 47 are reopened instead.
+
+Additional Director correction: the named symptoms are NOT the only issues. `Documentation/export-report-synty-forest-5.json` contains 268 `Completion.Errors`: 256 compiled-resource dependency timeouts (30 s) and 12 resources that never compiled (4 generated sky-gradient `.vtex`, 8 vmats). All live subagents were steered to include this export, and two additional error-focused subagents were dispatched. Root cause is not yet claimed.
+
 ## Clarification Q&A
 - 2026-11-30 Director (verbatim): "Given this feedback, it is clear we need to see v1.0 of the shader import. So that needs to be implemented by default."
   Answered: S4 integration plus default-on conversion; v1.0 includes generated shader binding, not full visual parity (S5).

@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: sa-0-47366994 OTHER: S2 committed 7535f77. S3 formatting-only cleanup re-checked 2026-11-30 18:23: no further changes; S3 uncommitted; S4-S5 remain.
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: MASTER OTHER: S1-S3 committed; S4/S5 remain. Reopened 2026-12-01: v1.0 default rejected by Director visual test; conversion must be opt-in.

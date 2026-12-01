@@ -16,11 +16,12 @@ public enum ShaderGraphUnsupportedPolicy
 /// </summary>
 public static class ShaderGraphSettings
 {
-	// v1.0 default (Task 46): generated graph shaders are produced for every graph the import uses and
-	// their .vmat is pointed at them. Both knobs are independently settable, and ShaderGraphSettings
-	// .Disable() is the one-call way back to the pre-v1.0 hand-port route (harness: --no-shadergraph).
-	static bool conversionEnabled = true;
-	static bool replaceHandPorts = true;
+	// Opt-in (task 47): shader conversion is OFF by default. A run imports graph materials through the
+	// hand-written material routes unless something explicitly calls Enable() (harness:
+	// --import-shaders; editor: the Advanced "Import shaders" checkbox). Disable() is the explicit
+	// opt-out and also the default state, so a bare run writes no generated .shader at all.
+	static bool conversionEnabled = false;
+	static bool replaceHandPorts = false;
 	static string generatedShaderSuffix = "_sg.shader";
 	static string generatedShaderFolder = "Imported/shadergraph";
 	static string uniformPrefix = "g_";
@@ -40,7 +41,7 @@ public static class ShaderGraphSettings
 	public static bool ConversionEnabled { get => conversionEnabled; set => conversionEnabled = value; }
 	public static bool ReplaceHandPorts { get => replaceHandPorts; set => replaceHandPorts = value; }
 
-	/// <summary>Restore the pre-v1.0 route in one call: no generated shader is written and every graph
+	/// <summary>Opt out (also the default state): no generated shader is written and every graph
 	/// material keeps its hand-written shader/vmat route. Safe to call before or between imports.</summary>
 	public static void Disable()
 	{
@@ -48,7 +49,8 @@ public static class ShaderGraphSettings
 		replaceHandPorts = false;
 	}
 
-	/// <summary>Re-enable the v1.0 default: generate a shader per graph and bind generated .vmat files to it.</summary>
+	/// <summary>Opt in to shader conversion: generate a shader per graph and bind its .vmat to it.
+	/// Only an explicit user choice (harness --import-shaders, editor checkbox) should call this.</summary>
 	public static void Enable()
 	{
 		conversionEnabled = true;
