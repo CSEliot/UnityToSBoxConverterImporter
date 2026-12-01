@@ -1,0 +1,4 @@
+## 2026-11-29 16:25 - Task 43 Dev Loop & Import Error Outputs
+- `dev_loop.py full --execute` (`scratch/task43-loop`) passed cleanly on `/Dev/` `sbox-dev`: `assets=1931 converted=1656 files=3006`, `issues: unresolved=50 warnings=141 info=10105` (`ambiguous-material:12, lod-card-unresolved:7, missing-texture:13, prefab-material-assignment:1, unassigned-material:17`), `verify_output.py` `checked 1630 files, 0 problems`, Dev compile `1953 *_c / 0 Errors / 0 Warnings`, `water_stream.vmat_c` (`5164` B) and `water_lake.vmat_c` (`4499` B) built.
+- Disposition vs `task42-loop` baseline: **NO REGRESSION** (`+0` unresolved, `+0` warnings, `+0` info, no new error categories).
+- Visual verification (`shot-01`..`shot-04` + `task43-capture-2` `shot-05`..`shot-06`): winding rivers and tilted canyon outlet render translucent depth-tinted water with visible submerged boulders, shoreline contact foam, and scrolling flow streaks while preserving Tasks 40–42 cleanly.

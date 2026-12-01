@@ -23,10 +23,11 @@ P0c: ONE canonical Unity build: 6000.7.0b10 (rev 4f3c1c5c4346) / URP 17.7.0, for
 
 ## Task Master Notes
 
-## 2026-11-29 16:25 - Task 43 Dev Loop & Import Error Outputs
-- `dev_loop.py full --execute` (`scratch/task43-loop`) passed cleanly on `/Dev/` `sbox-dev`: `assets=1931 converted=1656 files=3006`, `issues: unresolved=50 warnings=141 info=10105` (`ambiguous-material:12, lod-card-unresolved:7, missing-texture:13, prefab-material-assignment:1, unassigned-material:17`), `verify_output.py` `checked 1630 files, 0 problems`, Dev compile `1953 *_c / 0 Errors / 0 Warnings`, `water_stream.vmat_c` (`5164` B) and `water_lake.vmat_c` (`4499` B) built.
-- Disposition vs `task42-loop` baseline: **NO REGRESSION** (`+0` unresolved, `+0` warnings, `+0` info, no new error categories).
-- Visual verification (`shot-01`..`shot-04` + `task43-capture-2` `shot-05`..`shot-06`): winding rivers and tilted canyon outlet render translucent depth-tinted water with visible submerged boulders, shoreline contact foam, and scrolling flow streaks while preserving Tasks 40–42 cleanly.
+## 2026-12-01 15:11 - Director validated baseline and authorized fixes
+- Director: furthest LODs correct; all shader-broken side-effects gone with import-shaders off by default; water shows a single sun reflection; asked whether /Dev/ should still produce MAX_PATH errors.
+- Master finding: /Dev/ fixes editor-launcher long paths, not native resource-compiler staging writes; Dev log still has `Path is too long, 264 > MAX_PATH (260)` for the 4096 saturated meadow texture. The 14:55 content failure is `shaders/foliage.vmat: describe failed` from missing `lod_cards/treemeadow_02.tga`, not MAX_PATH.
+- Director: begin fixes/code implementation using the 10-step `dev_loop.py` loop, Master role, screenshot validation against Documentation references, NTFY on completion.
+- Master: NTFY start ping sent HTTP 200; Tasks 44/46/47 reopened; Task 45 remains planning-only; no new task created.
 
 
 
