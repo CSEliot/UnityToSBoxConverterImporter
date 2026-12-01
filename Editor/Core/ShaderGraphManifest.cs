@@ -106,10 +106,17 @@ public sealed class ShaderGraphManifest
 		annotations.Add( $"UiGroup( \"{group}\" )" );
 		if ( texture )
 		{
+			// A normal map is a linear, decode-me texture: declaring it Srgb with a (1,1,1) default both
+			// gamma-decodes the vector and biases an unbound slot off-surface (engine precedent: glass.shader).
+			var normalMap = IsNormalMap( property );
 			var textureName = "Texture" + Pascal( property.Reference );
-			var create = $"CreateInputTexture2D( {textureName}, Srgb, 8, \"\", \"_color\", \"{group}\", Default3( 1.0, 1.0, 1.0 ) );";
-			var declaration = $"Texture2D {name} < Channel( RGB, Box( {textureName} ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;";
-			return new( name, type, uiType, group, Array.Empty<double>(), true, SamplerName, create + "\n\t" + declaration );
+			var sampling = normalMap ? "Linear" : "Srgb";
+			var mipMode = normalMap ? "NormalizeNormals" : "";
+			var channelSuffix = normalMap ? "_normal" : "_color";
+			var defaultColor = normalMap ? "Default3( 0.5, 0.5, 1.0 )" : "Default3( 1.0, 1.0, 1.0 )";
+			var create = $"CreateInputTexture2D( {textureName}, {sampling}, 8, \"{mipMode}\", \"{channelSuffix}\", \"{group}\", {defaultColor} );";
+			var declaration = $"Texture2D {name} < Channel( RGB, Box( {textureName} ), {sampling} ); OutputFormat( BC7 ); SrgbRead( {( normalMap ? "false" : "true" )} ); >;";
+			return new( name, type, uiType, group, Array.Empty<double>(), true, SamplerName, create + "\n	" + declaration );
 		}
 
 		annotations.Add( width == 1 ? $"Default( {Fmt( components[0] )} )"
@@ -123,6 +130,14 @@ public sealed class ShaderGraphManifest
 		}
 		var line = $"{type} {name} < {string.Join( "; ", annotations )}; >;";
 		return new( name, type, uiType, group, components, false, string.Empty, line );
+	}
+
+	/// <summary>A normal-map property is recognised by its Unity reference (_NormalMap, _BumpMap, ...).</summary>
+	static bool IsNormalMap( GraphProperty property )
+	{
+		var reference = property?.Reference ?? string.Empty;
+		return reference.Contains( "Normal", StringComparison.OrdinalIgnoreCase )
+			|| reference.Contains( "Bump", StringComparison.OrdinalIgnoreCase );
 	}
 
 	static string Fmt( double value ) => value.ToString( "F6", CultureInfo.InvariantCulture );

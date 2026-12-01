@@ -3,8 +3,8 @@
 Layer0
 {
 	// Verified convention: engine-authored and generated .vmat files reference the .shader source path,
-	// not the compiled artifact. The compiled foliage.shader_c ships beside the .shader regardless.
-	shader "shaders/foliage.shader"
+	// not the compiled artifact. The compiled foliage_synty.shader_c ships beside the .shader regardless.
+	shader "shaders/foliage_synty.shader"
 
 	F_ALPHA_TEST 1
 	g_flAlphaTestReference "0.500"

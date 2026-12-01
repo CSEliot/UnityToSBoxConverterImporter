@@ -9,12 +9,14 @@ using System.Threading;
 
 namespace ImportUnityPackage;
 
-public record ImportOptions( bool Materials, bool Models, bool Vmat, bool Tmat, bool Vmdl )
+public record ImportOptions( bool Materials, bool Models, bool Vmat, bool Vmdl )
 {
 	public bool Automatic { get; init; }
 	/// <summary>Convert Unity scenes (.unity) to s&amp;box scenes after their prefabs, models and materials.</summary>
 	public bool Scenes { get; init; }
-	public static ImportOptions Auto( bool additionalTerrainMaterials = false, bool scenes = false ) => new( true, true, true, additionalTerrainMaterials, true ) { Automatic = true, Scenes = scenes };
+	// TMAT is terrain-only output (see ImportPlan): the Auto options never request it for other materials,
+	// so a bare import cannot write a .tmat beside every .vmat.
+	public static ImportOptions Auto( bool scenes = false ) => new( true, true, true, true ) { Automatic = true, Scenes = scenes };
 }
 public record ImportIssue( string Asset, string Code, string Message )
 {
@@ -38,6 +40,137 @@ public delegate byte[] ExtractTextureChannel( string source, int channel, double
 public static class UnityImport
 {
 	public static bool NeedsTextureResource( string path ) => Path.GetExtension( path ).ToLowerInvariant() is ".exr" or ".psd" or ".tif" or ".tiff";
+
+	/// <summary>
+	/// Expands the TGA variant s&amp;box's texture compiler cannot read at all: a run-length encoded
+	/// (image type 10) image. The managed loader in engine/Sandbox.Engine/Resources/Textures/Bitmap/
+	/// Bitmap.Loading.Tga.cs accepts type-10 packets, but the content compiler's loader does not, so
+	/// <c>lod_cards/treemeadow_02.tga</c> describe-fails every .vmat that names it. The packets are
+	/// expanded to an uncompressed type-2 image at the SAME path, at 32 bits per pixel, keeping every
+	/// channel including alpha, so no .vmat, .vtex or reference changes. Anything this cannot decode
+	/// exactly (paletted, truncated, oversized, a non-TGA) is left verbatim and named in <paramref name="reason"/>.
+	/// </summary>
+	internal static byte[] NormalizeRleTga( byte[] data, out string reason )
+	{
+		reason = "";
+		const int headerLength = 18;
+		const int footerLength = 26;
+		const int maxSize = 8192;
+		if ( data is null || data.Length < headerLength ) return null;
+		int idLength = data[0];
+		int colorMapType = data[1];
+		int imageType = data[2];
+		int colorMapLength = data[3] | ( data[4] << 8 );
+		int width = data[12] | ( data[13] << 8 );
+		int height = data[14] | ( data[15] << 8 );
+		int pixelSize = data[16];
+		int descriptor = data[17];
+		if ( imageType != 10 ) return null;
+		if ( colorMapType != 0 || colorMapLength != 0 ) { reason = "color-mapped RLE type-10 TGA"; return null; }
+		if ( width <= 0 || height <= 0 ) return null;
+		if ( width > maxSize || height > maxSize || (long)width * height > (long)maxSize * maxSize ) { reason = "RLE type-10 TGA over the 8192x8192 limit"; return null; }
+		if ( pixelSize is not ( 16 or 24 or 32 ) ) { reason = $"RLE type-10 TGA at {pixelSize} bits per pixel"; return null; }
+
+		int pixelBytes = pixelSize >> 3;
+		int pixels = width * height;
+		int source = headerLength + idLength;
+		// A type-10 stream is a sequence of packet headers: the high bit selects a run of one pixel
+		// value (count = low 7 bits + 1), clear selects that many literal pixels. Both are decoded
+		// into one raw BGRA buffer so the output is byte-for-byte the decoded image.
+		var raw = new byte[(long)pixels * pixelBytes];
+		int written = 0;
+		byte[] run = new byte[pixelBytes];
+		while ( written < raw.Length )
+		{
+			if ( source >= data.Length ) { reason = "truncated RLE type-10 TGA packet stream"; return null; }
+			int packet = data[source++];
+			int count = ( packet & 0x7f ) + 1;
+			if ( ( written / pixelBytes ) + count > pixels ) { reason = "RLE type-10 TGA packet overruns the image"; return null; }
+			if ( ( packet & 0x80 ) != 0 )
+			{
+				if ( source + pixelBytes > data.Length ) { reason = "truncated RLE type-10 TGA run"; return null; }
+				Array.Copy( data, source, run, 0, pixelBytes );
+				source += pixelBytes;
+				for ( int i = 0; i < count; i++ ) { Array.Copy( run, 0, raw, written, pixelBytes ); written += pixelBytes; }
+			}
+			else
+			{
+				int span = count * pixelBytes;
+				if ( source + span > data.Length ) { reason = "truncated RLE type-10 TGA literal"; return null; }
+				Array.Copy( data, source, raw, written, span );
+				source += span;
+				written += span;
+			}
+		}
+
+		bool hasFooter = source + footerLength <= data.Length && HasTgaFooter( data, data.Length - footerLength );
+		var result = new byte[headerLength + idLength + (long)pixels * 4 + ( hasFooter ? footerLength : 0 )];
+		result[0] = data[0];   // keep the image ID field, if any
+		result[1] = 0;         // no color map after the rewrite
+		result[2] = 2;         // uncompressed truecolor
+		result[8] = data[8];   // origin X
+		result[9] = data[9];
+		result[12] = data[12]; // width
+		result[13] = data[13];
+		result[14] = data[14]; // height
+		result[15] = data[15];
+		result[16] = 32;
+		// Keep the vertical-origin bit and declare 8 attribute bits, the same descriptor rule the 16-bpp
+		// rewrite uses, so an authored top-left origin stays top-left.
+		result[17] = (byte)( ( descriptor & 0x30 ) | 0x08 );
+		if ( idLength > 0 ) Array.Copy( data, headerLength, result, headerLength, idLength );
+
+		int target = headerLength + idLength;
+		for ( int i = 0, from = 0; i < pixels; i++, from += pixelBytes, target += 4 )
+		{
+			if ( pixelBytes == 4 )
+			{
+				// BGRA in, BGRA out: every channel, alpha included, is carried unchanged.
+				result[target] = raw[from];
+				result[target + 1] = raw[from + 1];
+				result[target + 2] = raw[from + 2];
+				result[target + 3] = raw[from + 3];
+			}
+			else if ( pixelBytes == 3 )
+			{
+				// A 24-bit source has no alpha channel; the expansion declares it fully opaque.
+				result[target] = raw[from];
+				result[target + 1] = raw[from + 1];
+				result[target + 2] = raw[from + 2];
+				result[target + 3] = 255;
+			}
+			else
+			{
+				// 5:5:5:1, little-endian ARRRRRGGGGGBBBBB. Bit 15 CLEAR is OPAQUE (Pillow's BGRA;15Z
+				// rawmode), so the expansion is inverted exactly like UnityTgaRewrite's.
+				int value = raw[from] | ( raw[from + 1] << 8 );
+				result[target] = FiveBit( value & 0x1f );
+				result[target + 1] = FiveBit( ( value >> 5 ) & 0x1f );
+				result[target + 2] = FiveBit( ( value >> 10 ) & 0x1f );
+				result[target + 3] = ( value & 0x8000 ) != 0 ? (byte)0 : (byte)255;
+			}
+		}
+
+		if ( hasFooter )
+		{
+			// The extension and developer offsets stay zero: those blocks were not copied, and a stale
+			// offset would point past the rewritten payload.
+			int footer = result.Length - footerLength;
+			for ( int i = 0; i < "TRUEVISION-XFILE.".Length; i++ ) result[footer + 8 + i] = (byte)"TRUEVISION-XFILE."[i];
+			result[result.Length - 1] = 0;
+		}
+		return result;
+	}
+
+	static bool HasTgaFooter( byte[] data, int offset )
+	{
+		if ( offset < 0 || offset + 8 + "TRUEVISION-XFILE.".Length > data.Length ) return false;
+		for ( int i = 0; i < "TRUEVISION-XFILE.".Length; i++ )
+			if ( data[offset + 8 + i] != (byte)"TRUEVISION-XFILE."[i] ) return false;
+		return true;
+	}
+
+	static byte FiveBit( int fiveBits ) => (byte)( ( fiveBits << 3 ) | ( fiveBits >> 2 ) );
 
 	/// <summary>
 	/// Reads the PNG signature and IHDR width/height as big-endian integers. Returns null for any
@@ -407,9 +540,22 @@ public static class UnityImport
 				var isFbx = asset.Path.EndsWith( ".fbx", StringComparison.OrdinalIgnoreCase );
 				var isTga = asset.Path.EndsWith( ".tga", StringComparison.OrdinalIgnoreCase );
 				byte[] stagedBytes = null;
-				string tgaReason = null;
+				string tgaReason = null, tgaNote = null;
 				if ( isFbx ) stagedBytes = UnityFbxRewrite.Sanitize( File.ReadAllBytes( asset.Source ) );
-				else if ( isTga ) stagedBytes = UnityTgaRewrite.Normalize( File.ReadAllBytes( asset.Source ), out tgaReason );
+				else if ( isTga )
+				{
+					// Both TGA variants the engine rejects are repaired here, at the one staging seam every
+					// archive and project-folder import passes through, and both keep the SAME output path.
+					var sourceBytes = File.ReadAllBytes( asset.Source );
+					stagedBytes = UnityTgaRewrite.Normalize( sourceBytes, out tgaReason );
+					if ( stagedBytes != null ) tgaNote = "16-bit TGA was expanded to 32-bit so s&box's TGA loader accepts it.";
+					else
+					{
+						stagedBytes = NormalizeRleTga( sourceBytes, out var rleReason );
+						if ( stagedBytes != null ) tgaNote = "run-length encoded (type 10) TGA was expanded to an uncompressed 32-bit TGA so s&box's texture compiler accepts it.";
+						else if ( !string.IsNullOrEmpty( rleReason ) ) tgaReason = rleReason;
+					}
+				}
 				if ( stagedBytes != null )
 				{
 					File.WriteAllBytes( copied, stagedBytes );
@@ -420,7 +566,7 @@ public static class UnityImport
 						// so reduce them to file names before the resource compiler sees the imported model.
 						information.Add( $"{asset.Path}: absolute texture paths in the FBX were reduced to file names so the resource compiler can resolve its material references." );
 					}
-					else information.Add( $"{asset.Path}: 16-bit TGA was expanded to 32-bit so s&box's TGA loader accepts it." );
+					else information.Add( $"{asset.Path}: {tgaNote}" );
 				}
 				else
 				{
@@ -1052,14 +1198,12 @@ public static class UnityImport
 					documents.Add( (Output( GeneratedPath( Path.ChangeExtension( asset.Path, ".scene" ) ) ), scene.Json) );
 					if ( scene.SkyMaterialPath is { Length: > 0 } skyPath && skyMaterials.Add( skyPath ) )
 						documents.Add( (Output( skyPath ), scene.SkyMaterialText) );
-					// A generated gradient sky carries its own texture. The .vtex is written beside it in the same
-					// schema as the kept-texture resources above, so the editor has a loadable resource without
-					// needing the source project; compiling it to .vtex_c still happens in the editor.
+					// A generated gradient sky carries its own texture and nothing else. The .vmat points at
+					// this .tga and the engine's texture compiler owns the one resource it produces:
+					// a hand-written NAME.tga.vtex sidecar was a second identity for the same image, and
+					// those descriptors never compiled. One TGA, one .vmat, one reference.
 					if ( scene.SkyTexturePath is { Length: > 0 } gradientPath && scene.SkyTextureBytes != null )
-					{
 						File.WriteAllBytes( Output( gradientPath ), scene.SkyTextureBytes );
-						documents.Add( (Output( gradientPath + ".vtex" ), scene.SkyTextureResource) );
-					}
 					conversions++;
 					var s = scene.Statistics;
 					sceneConversions.Add( new

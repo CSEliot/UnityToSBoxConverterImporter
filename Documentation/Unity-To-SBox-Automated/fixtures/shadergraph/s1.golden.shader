@@ -9,6 +9,8 @@ HEADER
 FEATURES
 {
 	#include "common/features.hlsl"
+	Feature( F_ALPHA_TEST, 0..1, "Rendering" );
+	Feature( F_TRANSLUCENT, 0..1, "Rendering" );
 }
 
 MODES
@@ -45,7 +47,13 @@ VS
 
 PS
 {
+	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+	StaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );
+
 	#include "common/pixel.hlsl"
+
+	RenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT );
 
 	float g_flTint < UiGroup( "ShaderGraph,10" ); Default( 0.500000 ); >;
 	float g_flOffset < UiGroup( "ShaderGraph,20" ); Default( 0.250000 ); >;

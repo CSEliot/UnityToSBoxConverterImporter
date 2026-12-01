@@ -35,7 +35,6 @@ public sealed class UnityPackageWindow : Widget
 	readonly Label status;
 	readonly Label stageLabel;
 	readonly Label selection;
-	readonly Checkbox additionalTerrain;
 	readonly Checkbox importScenes;
 	readonly Checkbox importShaders;
 	readonly Button selectAll;
@@ -58,7 +57,7 @@ public sealed class UnityPackageWindow : Widget
 			// every read (plan refresh and the import itself) before the options are built.
 			if ( importShaders != null && importShaders.Value ) ShaderGraphSettings.Enable();
 			else ShaderGraphSettings.Disable();
-			return ImportOptions.Auto( additionalTerrain.Value, importScenes.Value );
+			return ImportOptions.Auto( importScenes.Value );
 		}
 	}
 
@@ -112,9 +111,10 @@ public sealed class UnityPackageWindow : Widget
 		advancedToggle = Layout.Add( new Button( "Advanced ▸" ) );
 		advanced = Layout.Add( new Widget( this ) );
 		advanced.Layout = Layout.Column();
-		additionalTerrain = advanced.Layout.Add( new Checkbox( "Also generate terrain materials (TMAT)" ) );
-		additionalTerrain.ToolTip = "Adds TMAT output while keeping VMATs for models. Unity terrain layers always generate TMATs. This does not recreate Unity terrain.";
-		additionalTerrain.StateChanged += _ => RefreshSelection();
+		// TMAT is terrain-only output: Unity terrain layers always generate one and no option widens it
+		// to the other materials, so there is no checkbox that could read as "TMAT for everything".
+		var terrainNote = advanced.Layout.Add( new Label( "Unity terrain layers always generate TMAT output (terrain-only; other materials keep VMAT). Unity terrain itself is not recreated." ) );
+		terrainNote.WordWrap = true;
 		importScenes = advanced.Layout.Add( new Checkbox( "Also import Unity scenes (.unity → .scene)" ) );
 		importScenes.ToolTip = "Writes an s&box scene for each selected Unity scene after its prefabs, models and materials are generated. Lights, cameras, skybox and fog are approximated; scripts, terrain, lightmaps and post-processing are not converted.";
 		importScenes.StateChanged += _ => RefreshSelection();
@@ -476,7 +476,7 @@ public sealed class UnityPackageWindow : Widget
 	void RefreshSelection()
 	{
 		if ( confirm == null ) return;
-		browse.Enabled = browseFolder.Enabled = tree.Enabled = additionalTerrain.Enabled = importScenes.Enabled = importShaders.Enabled = advancedToggle.Enabled = !Busy;
+		browse.Enabled = browseFolder.Enabled = tree.Enabled = importScenes.Enabled = importShaders.Enabled = advancedToggle.Enabled = !Busy;
 		selectAll.Enabled = selectNone.Enabled = expandAll.Enabled = collapseAll.Enabled = !Busy && archive != null;
 		expandLayer.Enabled = collapseLayer.Enabled = !Busy && archive != null;
 		cancel.Enabled = !Busy || cancellation?.IsCancellationRequested != true;

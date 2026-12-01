@@ -31,12 +31,14 @@ public sealed class UnityMaterial
 	/// Shader emitted for materials driven by Unity's Foliage.shadergraph (dual leaf/trunk
 	/// vertex-color split, flat-colour replacement + two-frequency noise, separate trunk colour/opacity).
 	/// Explicit importer-side knob; leaves DefaultShader untouched for all non-foliage materials.
+	/// The project hand port lives at shaders/foliage_synty.shader, NOT shaders/foliage.shader: the latter
+	/// is the engine's own core foliage shader and a same-named project asset shadows it.
 	/// </summary>
-	static string foliageShader = "shaders/foliage.shader";
+	static string foliageShader = "shaders/foliage_synty.shader";
 	public static string FoliageShader
 	{
 		get => foliageShader;
-		set => foliageShader = string.IsNullOrWhiteSpace( value ) ? "shaders/foliage.shader" : value.Trim();
+		set => foliageShader = string.IsNullOrWhiteSpace( value ) ? "shaders/foliage_synty.shader" : value.Trim();
 	}
 
 	/// <summary>
@@ -486,17 +488,18 @@ public sealed class UnityMaterial
 
 	public string ToVmat( Func<string, string> resolve )
 	{
-		// Water must use its source-faithful depth palette before the generated Shader Graph route:
-		// the visible water plane and the WaterBody volume share this material family, and the graph
-		// converter cannot reproduce the authored shallow/deep/vary-deep blend. Generated shaders still
-		// own every non-water graph, so v1.0 remains the default.
+		// Hand-port allow-list (Task 44 fix set): glass, water and foliage keep their authored hand-written
+		// shaders until the generated ones are proven on real content. Water must use its source-faithful
+		// depth palette (the visible plane and the WaterBody volume share this material family); an
+		// untextured transparent Unity material is window glass and s&box draws that with its glass shader;
+		// FoliageVmat preserves the leaf/trunk split the generated graph cannot yet drive. Sky/cloud/
+		// particle graphs have no hand port and use the generated shaders (unlit path).
 		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToWaterSurfaceVmat( this, resolve );
-		// v1.0 default (Task 46): a graph that converted drives its own generated shader. With
+		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
+		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
+		// v1.0 default (Task 46): every other graph that converted drives its own generated shader. With
 		// ReplaceHandPorts off the hand-written routes below stay in force, so the knob is an A/B switch.
 		if ( ShaderGraphSettings.ReplaceHandPorts && HasGeneratedShader ) return ConvertedGraphVmat( resolve );
-		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
-		// An untextured transparent Unity material is window glass; s&box draws that with its glass shader.
-		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
 
 	// Grouped, sorted sections with all shader defaults present: the on-disk shape s&box's
 	// material editor writes, so a generated material round-trips through it without churn.
@@ -826,6 +829,18 @@ public sealed class UnityMaterial
 		}
 
 		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( GeneratedShaderPath ) + "\n" );
+		// The generated shader declares F_ALPHA_TEST / F_TRANSLUCENT and vr_common_features' F_RENDER_BACKFACES;
+		// forwarding the material's real flags restores the render-state layer the hand ports carried
+		// (alpha clip, blend + no depth write, culling). No flag is invented: each mirrors a Unity source fact.
+		var features = new List<string>();
+		if ( AlphaTest ) features.Add( "F_ALPHA_TEST 1" );
+		if ( Backfaces ) features.Add( "F_RENDER_BACKFACES 1" );
+		if ( Translucent ) features.Add( "F_TRANSLUCENT 1" );
+		if ( features.Count > 0 )
+		{
+			text.Append( "\n	//---- Rendering ----\n" );
+			foreach ( var feature in features ) text.Append( '	' ).Append( feature ).Append( '\n' );
+		}
 		if ( values.Count > 0 )
 		{
 			text.Append( "\n	//---- Shader Graph ----\n" );

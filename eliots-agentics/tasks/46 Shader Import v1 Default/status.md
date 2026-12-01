@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? NO! DONE? NO! WORKER: MASTER OTHER: Reopened 2026-12-01 after Director rejected the live visual result; default must become OFF and an Import shaders toggle added.
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: MASTER OTHER: importer and emitter gates landed plus 10-step dev_loop and screenshot evidence 2026-12-01 16:42; critic verdict 17:00 = no further changes (two Low advisories); commit pending. Default stays OFF.

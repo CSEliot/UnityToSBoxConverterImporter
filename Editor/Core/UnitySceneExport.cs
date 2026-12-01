@@ -148,7 +148,6 @@ internal static class UnitySceneExport
 		/// <summary>Generated equirect gradient TGA for a scene whose authored sky is not convertible, or null.</summary>
 		public string SkyTexturePath;
 		public byte[] SkyTextureBytes;
-		public string SkyTextureResource;
 	}
 
 	/// <summary>
@@ -261,17 +260,6 @@ internal static class UnitySceneExport
 			""";
 	}
 
-	/// <summary>The .vtex resource for a generated TGA, in the same schema UnityImport writes for kept textures.</summary>
-	internal static string SkyGradientTextureResource( string texturePath ) => JsonSerializer.Serialize( new
-	{
-		Images = new[] { UnityImport.DocumentPath( "Imported/" + texturePath ) },
-		InputColorSpace = "sRGB",
-		OutputColorSpace = "sRGB",
-		OutputFormat = "BC7",
-		OutputMipAlgorithm = "Box",
-		OutputTypeString = "2D"
-	}, new JsonSerializerOptions { WriteIndented = true } );
-
 	/// <summary>
 	/// Uncompressed 32-bit BGRA TGA, top-left origin (descriptor 0x28), which is the layout s&amp;box's TGA
 	/// loader accepts and the one UnityTgaRewrite produces. Equirect: row 0 is the zenith, the horizon sits
@@ -342,7 +330,7 @@ internal static class UnitySceneExport
 		var additions = new List<(long Owner, JsonObject Entry, string Name)>();
 		int roots = 0, nested = 0, addedComponents = 0, removed = 0, skipped = 0;
 		string skyMaterialPath = null, skyMaterialText = null;
-		string skyTexturePath = null, skyTextureResource = null;
+		string skyTexturePath = null;
 		byte[] skyTextureBytes = null;
 
 		// 1. Roots, in Unity's order. Instances under plain objects come out of Node through their stripped transforms.
@@ -538,7 +526,6 @@ internal static class UnitySceneExport
 			( skyMaterialPath, skyTexturePath ) = SkyGradientPaths( scene.Path );
 			skyMaterialText = SkyGradientVmat( skyTexturePath, out _, out var reference );
 			skyTextureBytes = SkyGradientTga( gradient.Zenith, gradient.Horizon, gradient.Ground );
-			skyTextureResource = SkyGradientTextureResource( skyTexturePath );
 			result.Information.Add( $"{reason} A sunless gradient sky (colours from {gradient.Source}) replaces the engine day sky, whose EXR bakes a sun that would reflect beside the scene's DirectionalLight." );
 			return reference;
 		}
@@ -841,8 +828,7 @@ internal static class UnitySceneExport
 			SkyMaterialPath = skyMaterialPath,
 			SkyMaterialText = skyMaterialText,
 			SkyTexturePath = skyTexturePath,
-			SkyTextureBytes = skyTextureBytes,
-			SkyTextureResource = skyTextureResource
+			SkyTextureBytes = skyTextureBytes
 		};
 	}
 

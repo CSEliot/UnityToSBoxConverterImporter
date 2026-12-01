@@ -19,6 +19,11 @@ public static class ImportAssetPreparation
 {
 	static Task repairTask;
 
+	/// <summary>How long a deferral waits for the owning content build to publish before the one retry.</summary>
+	static readonly TimeSpan DeferredBuildWait = TimeSpan.FromSeconds( 30 );
+	/// <summary>Dependency window for that single re-queued attempt, so a still-owned root cannot stall the import.</summary>
+	static readonly TimeSpan DeferredAssetWait = TimeSpan.FromSeconds( 5 );
+
 	/// <summary>Repair already compiled resources in an existing import without reimporting source files.</summary>
 	[ConCmd( "unity_import_repair_resources" )]
 	public static void Repair( string directory )
@@ -38,7 +43,10 @@ public static class ImportAssetPreparation
 				throw new ArgumentException( "Choose an existing package folder under this project's Assets/imported." );
 			var stale = Directory.EnumerateFiles( target, "*", SearchOption.AllDirectories )
 				.Where( f => ResourceOrder( f ) > 0 )
-				.Where( f => AssetSystem.FindByPath( f ) is { IsCompiled: true } asset && !asset.IsCompiledAndUpToDate ).ToArray();
+				// IsCompiled is false for a resource that never produced a compiled artifact at all (a
+				// texture the loader rejected, a material whose input failed), so requiring it to be
+				// already compiled hid exactly the files this repair exists for.
+				.Where( f => AssetSystem.FindByPath( f ) is { } asset && (!asset.IsCompiled || !asset.IsCompiledAndUpToDate) ).ToArray();
 			Log.Info( $"UNITY_RESOURCE_REPAIR: preparing {stale.Length} out-of-date resources in {target}" );
 			var result = await Run( stale, null, CancellationToken.None );
 			foreach ( var warning in result.Warnings ) Log.Warning( warning );
@@ -80,6 +88,16 @@ public static class ImportAssetPreparation
 		var errors = new List<string>();
 		var resources = new List<Asset>();
 		var rebuilt = 0;
+		// One message per unresolved resource, naming which of the three states it is in, so a reader can
+		// tell a compiler failure from a missing artifact and from a dependency that is still pending.
+		void ReportUnresolved( Asset asset )
+		{
+			if ( !asset.IsCompileFailed && asset.IsCompiledAndUpToDate ) return;
+			errors.Add( $"{asset.Path}: " + (asset.IsCompileFailed
+				? "the resource compiler reported a failure; see its diagnostics in the editor console."
+				: !asset.IsCompiled ? "no compiled resource became available after compilation."
+				: "compiled resource dependencies did not become ready for this resource; reimport it or run unity_import_repair_resources for this folder.") );
+		}
 		var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 		try
 		{
@@ -105,6 +123,33 @@ public static class ImportAssetPreparation
 			}
 			stopwatch.Restart();
 			var total = resources.Count;
+			// An editor content build holds the content roots' locks, so a per-asset Compile() can decline
+			// to run (it returns false) while that build owns them. Waiting the per-asset dependency
+			// window in that case only produced 256 "did not become ready within 30 seconds" errors that
+			// were really deferrals. A declined compile is re-queued instead, retried once after the
+			// owning build has published, and reported only if it is still unresolved then.
+			var deferred = new List<Asset>();
+			async Task<bool> Prepare( Asset asset )
+			{
+				if ( !asset.IsCompiledAndUpToDate ) await asset.CompileIfNeededAsync().AsTask().WaitAsync( cancel );
+				cancel.ThrowIfCancellationRequested();
+				// Compilation and publishing generated children to the registry are separate steps.
+				// Let the editor process completion notifications before checking dependency validity.
+				await WaitForReady( asset, TimeSpan.FromMilliseconds( 250 ), cancel );
+				// Incremental compilation can leave generated children absent from the asset registry,
+				// even when their _c files exist. One full rebuild restores those dependencies.
+				if ( !asset.IsCompileFailed && !asset.IsCompiledAndUpToDate )
+				{
+					var accepted = asset.Compile( true );
+					// False means the compile was declined, not that it failed: the content build owns
+					// these roots right now, so this asset is deferred rather than waited on.
+					if ( !accepted ) return true;
+					rebuilt++;
+					await WaitForReady( asset, TimeSpan.FromSeconds( 30 ), cancel );
+				}
+				ReportUnresolved( asset );
+				return false;
+			}
 			for ( var i = 0; i < total; i++ )
 			{
 				cancel.ThrowIfCancellationRequested();
@@ -112,28 +157,36 @@ public static class ImportAssetPreparation
 				progress?.Report( new( 0.25 + 0.75 * i / Math.Max( 1, total ), $"Compiling {i + 1}/{total}: {asset.Name} · {errors.Count} failed so far · {stopwatch.Elapsed.TotalSeconds:F0}s compiling" ) );
 				try
 				{
-					if ( !asset.IsCompiledAndUpToDate ) await asset.CompileIfNeededAsync().AsTask().WaitAsync( cancel );
-					cancel.ThrowIfCancellationRequested();
-					// Compilation and publishing generated children to the registry are separate steps.
-					// Let the editor process completion notifications before checking dependency validity.
-					await WaitForReady( asset, TimeSpan.FromMilliseconds( 250 ), cancel );
-					// Incremental compilation can leave generated children absent from the asset registry,
-					// even when their _c files exist. One full rebuild restores those dependencies.
-					if ( !asset.IsCompileFailed && !asset.IsCompiledAndUpToDate )
-					{
-						var accepted = asset.Compile( true );
-						rebuilt++;
-						if ( accepted ) await WaitForReady( asset, TimeSpan.FromSeconds( 30 ), cancel );
-					}
-					if ( asset.IsCompileFailed || !asset.IsCompiledAndUpToDate )
-						errors.Add( $"{asset.Path}: " + (asset.IsCompileFailed
-							? "the resource compiler reported a failure; see its diagnostics in the editor console."
-							: !asset.IsCompiled ? "no compiled resource became available after compilation."
-							: "compiled resource dependencies did not become ready within 30 seconds. Reimport or run unity_import_repair_resources for this folder.") );
+					if ( await Prepare( asset ) ) deferred.Add( asset );
 				}
 				catch ( OperationCanceledException ) { throw; }
 				catch ( Exception ex ) { errors.Add( $"{asset.Path}: resource preparation failed: {ex.Message}" ); }
 				await Task.Delay( 1, cancel );
+			}
+			if ( deferred.Count > 0 )
+			{
+				warnings.Add( $"{deferred.Count} resource(s) were deferred because the editor content build owns their roots; re-queued after it publishes." );
+				var wait = System.Diagnostics.Stopwatch.StartNew();
+				while ( wait.Elapsed < DeferredBuildWait && deferred.Any( a => !a.IsCompiledAndUpToDate ) )
+					await Task.Delay( 100, cancel );
+				foreach ( var asset in deferred )
+				{
+					cancel.ThrowIfCancellationRequested();
+					if ( asset.IsCompiledAndUpToDate ) continue;
+					try
+					{
+						if ( !asset.Compile( true ) )
+						{
+							errors.Add( $"{asset.Path}: the editor content build still owns this resource, so it could not be compiled here. Run unity_import_repair_resources for this folder once the build has finished." );
+							continue;
+						}
+						rebuilt++;
+						await WaitForReady( asset, DeferredAssetWait, cancel );
+						ReportUnresolved( asset );
+					}
+					catch ( OperationCanceledException ) { throw; }
+					catch ( Exception ex ) { errors.Add( $"{asset.Path}: resource preparation failed: {ex.Message}" ); }
+				}
 			}
 		}
 		catch ( OperationCanceledException ) when ( cancel.IsCancellationRequested )

@@ -207,9 +207,51 @@ Tree: 46772d0c458a480b5f1640b0ac85501f5304af2a Documentation/Unity-To-SBox-Autom
 Tree: 5d3707a4e0513f6fff190524f5de1922dc8bbc03 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/subgraphs/s3-cycle-b.shadersubgraph
 Tree: 0cff5e3c22ed3f8d2191a13e4334b5820c053788 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/subgraphs/s3-cycle-b.shadersubgraph.meta
 
+#### Re-check 2026-12-01 17:00
+2026-12-01 17:00 - Verdict: no further changes (emitter blocker set accepted as this cycle's commit; one Low advisory, no gate, capture or generated shader value affected)
+
+Scope judged: the Shader Graph half of `HEAD c62e6eb` -> working tree — `ShaderGraphModel.cs`, `ShaderGraphNodeTable.cs`, `ShaderGraphEmitter.cs`, `ShaderGraphManifest.cs`, `UnityShaderGraphConverter.cs`, `UnityMaterial.cs`, the 7 regenerated goldens, and the `foliage.shader` -> `foliage_synty.shader` hand-port rename. The importer/report half is judged in the Task 46 entry and the captures in the Task 47 entry.
+
+Independently re-run from this tree (not read out of the journals):
+- Harness rebuild `dotnet build ... -c Release --no-incremental`: `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Fixture gate: fresh `--shadergraph` conversions of s1, s2, s3-subgraph, s3-cycle and unsupported-node all exit 0, and every existing golden is byte-identical (`cmp` 0): s1 shader/diagnostics/manifest, s2 shader/diagnostics/manifest, s3-subgraph shader/diagnostics/manifest, s3-cycle shader/diagnostics, unsupported-node diagnostics. The 7 modified goldens are exactly the lines the emitter delta changes (FEATURES `Feature(...)`, PS `StaticCombo(...)` before the include, `RenderState( CullMode, ... )`, `SrgbGammaToLinear` vertex colour, `SafeDivide` replacing `max(b,1e-5)`, `saturate( floatN() )` broadcast, `#if S_ALPHA_TEST` clip, unsupported multi-output `float4` stub = 1).
+- `Water.shadergraph` in graph mode exits 2 with one clean `error:` line on stderr and writes nothing — the new hand-port throw is contained by the CLI, not an unhandled exception.
+- 13/13 Dev `ShaderCompiler` logs (`.../sg-gates/shadercompile/final2/`) each contain `(1/1)` + `Compiled successfully`; `negative.stdout` is the E30015 control with no `.shader_c`. That is the real compile gate for the new features/combos/render-state/`#if S_ALPHA_TEST` shape.
+- Rename is content-preserving, not a rewrite: `git show HEAD:Assets/shaders/foliage.shader` is byte-identical to `Assets/shaders/foliage_synty.shader`; `Assets/shaders/foliage.vmat` `shader` points at the new name; no `water_sg.shader*` in either import tree; all reviewed `.cs` sources BOM-less (`75 73 69`); `git diff HEAD --check` clean.
+
+1. [Low] `Editor/Core/ShaderGraphModel.cs` `SafeDivide` — neither operand is parenthesised: `$"{a} / ( {b} * {keep} + ( 1.0 - {keep} ) )"` with `keep = $"step( 1e-4, abs( {b} ) )"`. `RemapNode` is the only caller that passes a compound divisor (`"{inMax} - {inMin}"`), so the emitted line reads `... / ( 1.000000 - -1.000000 * step( 1e-4, abs( 1.000000 - -1.000000 ) ) + ( 1.0 - step( ... ) ) )` and the product binds to `inMin` alone. It is numerically correct wherever `|inMax - inMin| >= 1e-4` (the guard is then 1 and both parse to `inMax - inMin`), which is every live graph: all six `SafeDivide` lines in the ON output (`clouds_sg`, `foliage_sg`, `polygonshader_sg` ×2, `refractive_transparent_sg` ×2) plus the s2/s3 goldens have `1.000000 - 0.000000`, so no captured pixel or compiled shader is wrong today. It diverges only if a material sets Remap In Min == In Max (guard 0), where the fallback denominator becomes 2 instead of 1 and the remapped value is halved. Fix for a later pass: `$"{a} / ( ( {b} ) * {keep} + ( 1.0 - {keep} ) )"` and `keep = $"step( 1e-4, abs( ( {b} ) ) )"`, then regenerate the goldens and re-run the 13/13 compiler gate. Not blocking: the guard's stated purpose (no near-zero divisor, no NaN) is met and no current graph reaches the divergent branch.
+
+Not claimed: rendered fidelity of the ON path (see Task 47's scope note), subgraph inlining past S3, and Unity reference parity.
+
+Tree hashes at review time (`git hash-object --path=<path> <path>`, HEAD c62e6eb + working tree), every reviewed file:
+Tree: 88fe7b280255f3821bdd51262ef136fdedcf8c57 Editor/Core/ImportPlan.cs
+Tree: daf8c722c5373e1b19288e5ee7183883bc997ba4 Editor/Core/UnityImport.cs
+Tree: db368ee1f761427cadb61410456536795eb67b2f Editor/Core/UnitySceneExport.cs
+Tree: 821ef184c88d602f1d9350959f83cc60182ffde1 Editor/ImportAssetPreparation.cs
+Tree: c79408a47dd4771508fe0fb9a96d66719251ab2a Editor/UnityPackageWindow.cs
+Tree: b87c4d3f5fb408fac77a5c8ba4a0a937e4a41e0c Editor/Core/ShaderGraphEmitter.cs
+Tree: bb52c6e1590d9275e31229984ed4868b7b2520f3 Editor/Core/ShaderGraphManifest.cs
+Tree: 47c33ed63979a544208652e734b2ee47b1b397fd Editor/Core/ShaderGraphModel.cs
+Tree: df5187d6df0dabf7ccfacb5b53a021e35946a97b Editor/Core/ShaderGraphNodeTable.cs
+Tree: 4fb9ddba19525cf18d269d026262edb2fc387a8a Editor/Core/UnityMaterial.cs
+Tree: fa734b5f0f25b730e8d075da138350ba4c7b7fcd Editor/Core/UnityShaderGraphConverter.cs
+Tree: b5855230e9216b829c43a0aa3ab532729e88a726 Assets/shaders/foliage.vmat
+Tree: 6cd572b9dd41c50e084484047bd614af0c1e0a44 Assets/shaders/foliage_synty.shader
+Tree: bb02a45fca896226721f7618e1002721ee81b7b6 Assets/shaders/foliage_synty.shader.meta
+Tree: dd0a6f23349ca24403e2d28f88c10b8825fae64a Assets/shaders/foliage_synty.shader_c
+Tree: a35ddafdf700c0187bd68af78d2dd2da053e3b69 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.shader
+Tree: eb5a902ae6bbdbef6cfe372c3ad6950487af08b6 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s1.golden.manifest.json
+Tree: e315b35425ab096b350bf387adae640a8bc4651f Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.shader
+Tree: be7905ff58ae62fb0266223154f7faed59e696d1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s2.golden.manifest.json
+Tree: 88a6e5b439bde6c0a814af326e1ad3b50c527cdb Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s3-cycle.golden.shader
+Tree: cb02bd2201b3c6358c46390e1700a238dc187cf1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s3-subgraph.golden.shader
+Tree: 149026c3143c01020fc9f5b978c34b91c75a4b4f Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/unsupported-node.golden.diagnostics.json
+
 ## Clarification Q&A
 - 2026-11-30 03:44 Director (verbatim): "The last task (I think task 44?) was moved to archive when it should've been started instead. BEgin it, w you acting as Task Master (master.md)."
   Answered: Task 44 is resurrected into the live task set and begun under the Task Master. The archived copy stays untouched as history.
+- An (Director 2026-12-01 15:11): begin fixes and code implementation; shader import stays opt-in until emitter fixes are proven.
+  Answered: S4/S5 work resumes in this task and Task 46; default remains OFF; no new task created.
 
 
 ## Relevant History

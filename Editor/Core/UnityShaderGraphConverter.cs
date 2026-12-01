@@ -15,9 +15,45 @@ public sealed record ConvertedGraph( string ShaderText, IReadOnlyList<ShaderGrap
 /// </summary>
 public static class UnityShaderGraphConverter
 {
+	/// <summary>
+	/// Graphs whose .vmat route stays on a hand-written port until the generated shader is proven on real
+	/// content. Water is the only graph SKIPPED here (its visible plane must keep the authored
+	/// water_surface palette, so zero vmats would bind a generated water shader); glass keeps its own vmat
+	/// route inside UnityMaterial. The list is ordinal and developer-tweakable, not a silent fallback.
+	/// </summary>
+	static readonly HashSet<string> HandPortGraphs = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"water.shadergraph"
+	};
+
+	/// <summary>
+	/// Graphs whose surface is self-lit (particles-unlit, sky dome/box, clouds, aurora). They are emitted
+	/// with an unlit PS; running them through ShadingModelStandard was the degenerate-lighting source.
+	/// Matched by file-name token so a renamed copy still classifies the same way.
+	/// </summary>
+	static readonly string[] UnlitGraphTokens =
+	{
+		"particlesunlit", "skydome", "skybox", "clouds", "aurora"
+	};
+
+	public static bool IsHandPortGraph( string sourceName ) =>
+		HandPortGraphs.Contains( Path.GetFileName( sourceName ?? string.Empty ) );
+
+	/// <summary>True when the graph's output is a colour, not a lit surface description.</summary>
+	public static bool IsUnlitGraph( string sourceName )
+	{
+		var name = Path.GetFileName( sourceName ?? string.Empty ).ToLowerInvariant();
+		return UnlitGraphTokens.Any( token => name.Contains( token, StringComparison.Ordinal ) );
+	}
+
 	public static ConvertedGraph Convert( string text, string sourceName = "ShaderGraph", ShaderGraphSubgraphResolver subgraphs = null )
 	{
 		if ( string.IsNullOrWhiteSpace( sourceName ) ) sourceName = "ShaderGraph";
+		// A hand-port graph is not converted: reporting it once is better than generating a shader no .vmat
+		// binds (the dead water_sg.shader) or shipping a palette the material must not use.
+		if ( IsHandPortGraph( sourceName ) )
+			throw new InvalidDataException(
+				$"a hand-written material port owns this graph, so no generated shader is written and every material of it keeps the hand-written route ({string.Join( ", ", HandPortGraphs )})" );
 		var document = ShaderGraphDocument.Parse( text );
 		var diagnostics = new List<ShaderGraphDiagnostic>();
 		var model = ShaderGraphModelBuilder.Build( document, diagnostics );
@@ -32,7 +68,7 @@ public static class UnityShaderGraphConverter
 		var manifest = new ShaderGraphManifest( model.Properties );
 		var context = new ShaderGraphEmitContext( model, diagnostics, manifest );
 		var emitted = ShaderGraphEmitter.Emit( sourceName, document.Count, model.Properties.Count,
-			model, context, manifest, diagnostics );
+			model, context, manifest, diagnostics, IsUnlitGraph( sourceName ) );
 
 		if ( ShaderGraphSettings.UnsupportedPolicy == ShaderGraphUnsupportedPolicy.Fail && diagnostics.Count > 0 )
 			throw new InvalidDataException( "sg-conversion-skipped: unsupported Shader Graph content under the Fail policy." );

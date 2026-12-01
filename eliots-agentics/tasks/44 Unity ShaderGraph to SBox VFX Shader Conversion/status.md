@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: MASTER OTHER: S1-S3 committed; S4/S5 remain. Reopened 2026-12-01: v1.0 default rejected by Director visual test; conversion must be opt-in.
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: MASTER OTHER: critic verdict 2026-12-01 17:00 = no further changes (three Low advisories, none blocking); commit and NTFY pending. Default stays OFF.

@@ -9,6 +9,8 @@ HEADER
 FEATURES
 {
 	#include "common/features.hlsl"
+	Feature( F_ALPHA_TEST, 0..1, "Rendering" );
+	Feature( F_TRANSLUCENT, 0..1, "Rendering" );
 }
 
 MODES
@@ -66,14 +68,20 @@ VS
 	PixelInput MainVs( VertexInput i )
 	{
 		PixelInput o = ProcessVertex( i );
-		o.vMeshColor = i.vColor;
+		o.vMeshColor = float4( SrgbGammaToLinear( i.vColor.rgb ), i.vColor.a );
 		return FinalizeVertex( o );
 	}
 }
 
 PS
 {
+	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+	StaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );
+
 	#include "common/pixel.hlsl"
+
+	RenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT );
 
 	float g_flS2Tiling < UiGroup( "ShaderGraph,10" ); Default( 2.000000 ); >;
 	bool g_bS2Leaf < UiType( CheckBox ); UiGroup( "ShaderGraph,20" ); Default( 1.000000 ); >;
@@ -102,10 +110,10 @@ PS
 		float t11 = t9 + t10;
 		float t12 = sin( sin( g_flTime ) );
 		float t13 = t11 - t12;
-		float t14 = t13 / max( t10, 1e-5 );
+		float t14 = t13 / ( t10 * step( 1e-4, abs( t10 ) ) + ( 1.0 - step( 1e-4, abs( t10 ) ) ) );
 		float t15 = pow( max( t14, 0.0 ), t10 );
 		float t16 = saturate( t15 );
-		float4 t17 = lerp( t5, t6, saturate( t16 ) );
+		float4 t17 = lerp( t5, t6, saturate( float4( t16 ) ) );
 		float4 t18 = g_vS2Color;
 		float4 t19 = ( t0 ? t17 : t18 );
 		float3 t20 = normalize( i.vNormalWs );
@@ -115,7 +123,7 @@ PS
 		float3 t24 = m.WorldPosition;
 		float3 t25 = g_vS2Tint;
 		float3 t26 = t24 * t25;
-		float3 t27 = lerp( t23, t26, saturate( t16 ) );
+		float3 t27 = lerp( t23, t26, saturate( float3( t16 ) ) );
 		float3 t28 = normalize( float3( ( t22.xy + t27.xy ) * 0.5, t22.z * t27.z ) );
 		float t29 = 1.0 - t16;
 		float4 t30 = t6;
@@ -123,7 +131,7 @@ PS
 		float4 t32 = i.vMeshColor;
 		float4 t33 = t32;
 		bool t34 = t33.z > t10;
-		float t35 = 0.000000 + ( cos( g_flTime ) - -1.000000 ) * ( 1.000000 - 0.000000 ) / max( 1.000000 - -1.000000, 1e-5 );
+		float t35 = 0.000000 + ( cos( g_flTime ) - -1.000000 ) * ( 1.000000 - 0.000000 ) / ( 1.000000 - -1.000000 * step( 1e-4, abs( 1.000000 - -1.000000 ) ) + ( 1.0 - step( 1e-4, abs( 1.000000 - -1.000000 ) ) ) );
 		float t36 = ( t34 ? t35 : t11 );
 		float t37 = t36;
 
@@ -134,7 +142,9 @@ PS
 		m.AmbientOcclusion = t30.y;
 		m.Emission = float3( t31, t31, t31 );
 		m.Opacity = t37;
+		#if S_ALPHA_TEST
 		clip( m.Opacity - t10 );
+		#endif
 
 		return ShadingModelStandard::Shade( m );
 	}

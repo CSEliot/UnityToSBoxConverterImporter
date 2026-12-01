@@ -192,7 +192,10 @@ public sealed class ImportCatalog
 			var modelUse = parents.Any( p => p.Asset.Kind == UnityAssetKind.Model );
 			return new PlannedAsset( a, explicitAssets.Contains( a ), parents,
 				a.Kind == UnityAssetKind.Material && options.Vmat && (!options.Automatic || !terrain || modelUse),
-				a.Kind == UnityAssetKind.Material && (options.Tmat || options.Automatic && terrain),
+				// TMAT is a terrain-only output: s&box terrain splat materials are the only consumer of it,
+				// and a TMAT beside every model material was 217 files nothing read. Unity terrain layers
+				// always get one; no option widens this to other materials.
+				a.Kind == UnityAssetKind.Material && terrain,
 				a.Kind == UnityAssetKind.Model && options.Vmdl && !a.ModelInfo.CollisionOnly )
 			{ Prefab = a.Kind == UnityAssetKind.Prefab && options.Vmdl, Scene = a.Kind == UnityAssetKind.Scene && options.Vmdl && options.Scenes, Terrain = a.Kind == UnityAssetKind.Terrain && options.Vmdl && options.Scenes };
 		} ).ToArray();

@@ -27,11 +27,17 @@ public static class ShaderGraphNodeTable
 		["RedirectNodeData"] = ( context, node ) => context.Input( node, new SlotId( 0 ) ),
 		["Vector2Node"] = ( context, node ) => context.VectorInput( node, 1, 2 ),
 		["Vector3Node"] = ( context, node ) => context.VectorInput( node, 1, 2, 3 ),
+		["Vector4Node"] = ( context, node ) => context.VectorInput( node, 1, 2, 3, 4 ),
 		["ColorNode"] = ( context, node ) => context.ColorLiteral( node ),
 
 		// S2b: scalar/vector math.
 		["SubtractNode"] = ( context, node ) => $"{context.Input( node, new SlotId( 0 ) )} - {context.Input( node, new SlotId( 1 ) )}",
-		["DivideNode"] = ( context, node ) => $"{context.Input( node, new SlotId( 0 ) )} / max( {context.Input( node, new SlotId( 1 ) )}, 1e-5 )",
+		["DivideNode"] = ( context, node ) =>
+		{
+			var a = context.Input( node, new SlotId( 0 ) );
+			var b = context.Input( node, new SlotId( 1 ) );
+			return context.SafeDivide( a, b );
+		},
 		["PowerNode"] = ( context, node ) => $"pow( max( {context.Input( node, new SlotId( 0 ) )}, 0.0 ), {context.Input( node, new SlotId( 1 ) )} )",
 		["SaturateNode"] = ( context, node ) => $"saturate( {context.Input( node, new SlotId( 0 ) )} )",
 		["OneMinusNode"] = ( context, node ) => $"1.0 - {context.Input( node, new SlotId( 0 ) )}",
@@ -51,7 +57,8 @@ public static class ShaderGraphNodeTable
 			var inMax = context.SlotComponent( node, 1, 1 );
 			var outMin = context.SlotComponent( node, 2, 0 );
 			var outMax = context.SlotComponent( node, 2, 1 );
-			return $"{outMin} + ( {input} - {inMin} ) * ( {outMax} - {outMin} ) / max( {inMax} - {inMin}, 1e-5 )";
+			var span = $"{inMax} - {inMin}";
+			return $"{outMin} + {context.SafeDivide( $"( {input} - {inMin} ) * ( {outMax} - {outMin} )", span )}";
 		},
 		["SineNode"] = ( context, node ) => $"sin( {context.Input( node, new SlotId( 0 ) )} )",
 
@@ -114,6 +121,7 @@ public static class ShaderGraphNodeTable
 	{
 		["Vector2Node"] = "float2",
 		["Vector3Node"] = "float3",
+		["Vector4Node"] = "float4",
 		["ColorNode"] = "float4",
 		["VertexColorNode"] = "float4",
 		["SampleTexture2DNode"] = "float4",

@@ -15,8 +15,15 @@ public readonly record struct SlotId( int Value );
 public sealed record GraphProperty( string Id, string Name, string Reference, string Type, double Default,
 	IReadOnlyList<double> Components, double RangeMin, double RangeMax, bool HasRange, int FloatType, bool IsTexture );
 
+/// <summary>
+/// One serialized slot. <see cref="HasUvChannel"/> is true only for Unity's UVMaterialSlot, which is
+/// the only slot type that serializes m_Channel; an unconnected UV slot must resolve to the mesh UV
+/// interpolant, never to its serialized (0,0) literal. DefaultComponents keeps m_DefaultValue, which
+/// carries a node's semantic default (e.g. Divide/Power B = 1) that Unity does not copy into m_Value.
+/// </summary>
 public sealed record GraphSlot( string Id, int SlotId, int SlotType, string OutputName,
-	double DefaultValue, double Value, IReadOnlyList<double> ValueComponents );
+	double DefaultValue, double Value, IReadOnlyList<double> ValueComponents,
+	bool HasUvChannel = false, int Channel = 0, IReadOnlyList<double> DefaultComponents = null );
 
 public sealed record GraphNode( string Id, string Type, string Name, IReadOnlyList<GraphSlot> Slots,
 	string PropertyId, double Value, string Descriptor, int ComparisonType, int OutputChannel, int Space,
@@ -78,9 +85,15 @@ public static class ShaderGraphModelBuilder
 				var slotId = ShaderGraphDocument.Id( slotRef );
 				if ( !doc.TryGet( slotId, out var slot ) ) continue;
 				var valueComponents = Components( slot, "m_Value", 4 );
+				var defaultComponents = Components( slot, "m_DefaultValue", 4 );
+				// UVMaterialSlot is the only slot type that serializes m_Channel; it is what identifies a
+				// UV input, whose unconnected default is the mesh UV rather than the (0,0) literal.
+				var hasChannel = slot.TryGetProperty( "m_Channel", out var channelElement )
+					&& channelElement.ValueKind == JsonValueKind.Number;
 				slots.Add( new( slotId, (int)ShaderGraphDocument.Number( slot, "m_Id" ), (int)ShaderGraphDocument.Number( slot, "m_SlotType" ),
 					ShaderGraphDocument.String( slot, "m_ShaderOutputName" ), ShaderGraphDocument.Number( slot, "m_DefaultValue" ),
-					ShaderGraphDocument.Number( slot, "m_Value" ), valueComponents ) );
+					ShaderGraphDocument.Number( slot, "m_Value" ), valueComponents,
+					hasChannel, hasChannel ? (int)ShaderGraphDocument.Number( slot, "m_Channel" ) : 0, defaultComponents ) );
 			}
 			// ColorNode serializes m_Color as { color: { r, g, b, a }, mode: 0 } rather than m_Value.
 			var color = Components( ShaderGraphDocument.Child( ShaderGraphDocument.Child( obj, "m_Color" ), "color" ), string.Empty, 4 );
@@ -212,7 +225,7 @@ public sealed class ShaderGraphEmitContext
 	{
 		if ( node == null || slot == null ) return Format( 0 );
 		var edge = model.Edges.FirstOrDefault( e => e.ToNode == node.Id && e.ToSlot == slot.SlotId );
-		if ( edge == null ) return Format( slot.ValueComponents.Count > 0 ? slot.ValueComponents[0] : slot.Value );
+		if ( edge == null ) return SlotDefault( slot, node );
 		var upstream = model.Node( edge.FromNode );
 		if ( upstream == null )
 		{
@@ -221,6 +234,19 @@ public sealed class ShaderGraphEmitContext
 		}
 		// S2b: resolve the specific upstream output slot (Split/Sample/Time have distinct expressions).
 		return Output( upstream, new SlotId( edge.FromSlot ) );
+	}
+
+	/// <summary>
+	/// The value of an unconnected input slot. A UV slot is the mesh UV (its serialized (0,0) is not a
+	/// value); otherwise the authored literal wins, then the node's semantic default (Divide/Power B = 1,
+	/// which Unity leaves in m_DefaultValue), then zero.
+	/// </summary>
+	string SlotDefault( GraphSlot slot, GraphNode node )
+	{
+		if ( slot.HasUvChannel ) return UvExpression( slot.Channel, node );
+		if ( slot.ValueComponents is { Count: > 0 } authored && authored.Any( value => value != 0 ) ) return Format( authored[0] );
+		if ( slot.DefaultComponents is { Count: > 0 } defaults && defaults.Any( value => value != 0 ) ) return Format( defaults[0] );
+		return Format( slot.ValueComponents.Count > 0 ? slot.ValueComponents[0] : slot.Value );
 	}
 
 	/// <summary>The authored literal lives on the input slot's m_Value, not on node.m_Value.</summary>
@@ -258,16 +284,21 @@ public sealed class ShaderGraphEmitContext
 		}
 		visiting.Add( node.Id );
 		string expression;
+		var unsupported = false;
 		if ( ShaderGraphNodeTable.TryGet( node.Type, out var template ) ) expression = template( this, node );
 		else
 		{
+			unsupported = true;
 			diagnostics.Add( new( "sg-unsupported-node", node.Id, node.Type, $"Node type '{node.Type}' is not supported at S1; a stub value was emitted." ) );
-			expression = Format( 0 );
+			expression = StubValue( node );
 		}
 		visiting.Remove( node.Id );
 
 		var temp = "t" + emitted.Count.ToString( CultureInfo.InvariantCulture );
 		var declaredType = type ?? ShaderGraphNodeTable.OutputType( node.Type ) ?? TypeFromWidth( WidthOf( expression ) );
+		// An unsupported multi-output node must declare float4: a scalar stub would alias every
+		// output swizzle into one temp (generic_standard m.Metalness/m.Roughness).
+		if ( unsupported && node.Slots.Count( s => s.SlotType == 1 ) > 1 ) declaredType = "float4";
 		lines.Add( $"{declaredType} {temp} = {expression};" );
 		emitted.Add( node.Id );
 		nodeTemps[node.Id] = temp;
@@ -277,6 +308,44 @@ public sealed class ShaderGraphEmitContext
 		BindOutputs( node, temp );
 		return temp;
 	}
+
+	/// <summary>
+	/// An unsupported node's stub is zero so an additive path (emission) gains no fabricated light, but a
+	/// stub that reaches a multiply — or the base-colour block — is the multiplicative identity instead, so
+	/// it cannot annihilate an otherwise textured albedo. The consumer walk is ordinal and bounded, so the
+	/// choice is deterministic and reported (the sg-unsupported-node diagnostic is unchanged).
+	/// </summary>
+	string StubValue( GraphNode node )
+	{
+		if ( node == null ) return Format( 0 );
+		const int maxConsumerHops = 12;
+		var seen = new HashSet<string>( StringComparer.Ordinal ) { node.Id };
+		var frontier = new List<string> { node.Id };
+		for ( var hop = 0; hop < maxConsumerHops && frontier.Count > 0; hop++ )
+		{
+			var next = new List<string>();
+			foreach ( var id in frontier )
+				foreach ( var edge in model.Edges.Where( e => e.FromNode == id ) )
+				{
+					var consumer = model.Node( edge.ToNode );
+					if ( consumer == null ) continue;
+					if ( IsMultiplicativeConsumer( consumer ) ) return Format( 1 );
+					if ( IsAdditiveConsumer( consumer ) ) continue;
+					if ( seen.Add( consumer.Id ) ) next.Add( consumer.Id );
+				}
+			frontier = next;
+		}
+		return Format( 0 );
+	}
+
+	static bool IsMultiplicativeConsumer( GraphNode consumer ) =>
+		string.Equals( consumer.Type, "MultiplyNode", StringComparison.Ordinal )
+		|| string.Equals( consumer.Descriptor, "SurfaceDescription.BaseColor", StringComparison.Ordinal );
+
+	static bool IsAdditiveConsumer( GraphNode consumer ) =>
+		string.Equals( consumer.Type, "AddNode", StringComparison.Ordinal )
+		|| string.Equals( consumer.Type, "SubtractNode", StringComparison.Ordinal )
+		|| string.Equals( consumer.Descriptor, "SurfaceDescription.Emission", StringComparison.Ordinal );
 
 	/// <summary>A future node template may bind a distinct output expression without re-emitting the node.</summary>
 	public void BindOutput( GraphNode node, int slotId, string expression )
@@ -396,13 +465,15 @@ public sealed class ShaderGraphEmitContext
 	}
 
 	/// <summary>UV channel 0/1 maps to the two halves of the standard vTextureCoords interpolant.</summary>
-	public string UvChannel( GraphNode node )
+	public string UvChannel( GraphNode node ) => UvExpression( node?.OutputChannel ?? 0, node );
+
+	/// <summary>The mesh-UV expression for a Unity UV channel. Channels 2+ have no s&amp;box mapping.</summary>
+	public string UvExpression( int channel, GraphNode node = null )
 	{
-		var channel = node?.OutputChannel ?? 0;
-		if ( channel == 0 ) return "i.vTextureCoords.xy";
 		if ( channel == 1 ) return "i.vTextureCoords.zw";
-		diagnostics.Add( new( "sg-unsupported-node", node?.Id ?? string.Empty, node?.Type ?? "UVNode",
-			$"UV output channel {channel} has no s&box mapping; channel 0 was emitted." ) );
+		if ( channel >= 2 )
+			diagnostics.Add( new( "sg-unsupported-node", node?.Id ?? string.Empty, node?.Type ?? "UVNode",
+				$"UV output channel {channel} has no s&box mapping; channel 0 was emitted." ) );
 		return "i.vTextureCoords.xy";
 	}
 
@@ -561,6 +632,16 @@ public sealed class ShaderGraphEmitContext
 		var components = string.Join( ", ", "xyzw".Take( current ).Select( c => $"{expression}.{c}" ) );
 		var padding = string.Join( ", ", Enumerable.Repeat( "0.0", width - current ) );
 		return $"{type}( {components}{( padding.Length > 0 ? ", " + padding : "" )} )";
+	}
+
+	/// <summary>
+	/// Divides by <paramref name="b"/> without a near-zero divisor. step() is component-wise, so
+	/// this stays valid for scalar, float2, float3 and float4 divisors.
+	/// </summary>
+	public string SafeDivide( string a, string b )
+	{
+		var keep = $"step( 1e-4, abs( {b} ) )";
+		return $"{a} / ( {b} * {keep} + ( 1.0 - {keep} ) )";
 	}
 
 	/// <summary>Index of <paramref name="token"/> outside any parentheses, or -1. Used for ternaries.</summary>

@@ -9,6 +9,8 @@ HEADER
 FEATURES
 {
 	#include "common/features.hlsl"
+	Feature( F_ALPHA_TEST, 0..1, "Rendering" );
+	Feature( F_TRANSLUCENT, 0..1, "Rendering" );
 }
 
 MODES
@@ -45,7 +47,13 @@ VS
 
 PS
 {
+	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
+	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+	StaticCombo( S_ADDITIVE_BLEND, F_ADDITIVE_BLEND, Sys( ALL ) );
+
 	#include "common/pixel.hlsl"
+
+	RenderState( CullMode, F_RENDER_BACKFACES ? NONE : DEFAULT );
 
 	float g_flOceanWaveSpeed < UiGroup( "ShaderGraph,10" ); Default( 0.000000 ); >;
 	float g_flOceanWaveGradient < UiGroup( "ShaderGraph,20" ); Default( 0.000000 ); >;
@@ -61,17 +69,17 @@ PS
 		Material m = Material::Init( i );
 
 		float3 t0 = m.WorldPosition;
-		float t1 = 0.000000;
-		float t2 = 0.000000;
+		float4 t1 = 1.000000;
+		float t2 = 1.000000;
 		float t3 = pow( max( t2, 0.0 ), 6.000000 );
-		float t4 = t1 * t3;
+		float3 t4 = t1.xyz * t3;
 		float3 t5 = t0 + t4;
 		float3 t6 = t5;
 		float t7 = t6.x;
 		float t8 = g_flGaleStrength;
 		float t9 = saturate( t8 );
 		float t10 = t9 + 1.500000;
-		float t11 = 0.000000;
+		float t11 = 1.000000;
 		float t12 = t11;
 		float t13 = g_flOceanWaveHeight;
 		float t14 = t12 * t13;
