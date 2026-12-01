@@ -1,1 +1,1 @@
-## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? NO! WORKER: MASTER OTHER: critic verdict 2026-12-01 17:00 = no further changes (three Low advisories, none blocking); commit and NTFY pending. Default stays OFF.
+## Status: STARTED? YES! CLARIFIED? YES! HISTORY? YES! REVIEWED? YES! DONE? YES! WORKER: MASTER OTHER: critic verdict 2026-12-01 17:00 = no further changes; commit 28463b9 pushed. Default stays OFF; Unity visual parity and default-on flip remain Director-gated.

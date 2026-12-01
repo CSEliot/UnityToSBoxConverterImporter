@@ -80,5 +80,6 @@ unmodified.
 
 ## Commit
 
-Pending at the time of writing; this file will be committed with the reviewed tree and the
-commit SHA recorded in `session-latest.md` after push.
+Reviewed tree committed and pushed as `28463b9` (`c62e6eb..28463b9 HEAD -> urp_6_7_support`).
+All 22 Review Critic Tree hashes were re-verified against `git rev-parse HEAD:<path>` after
+push: 0 mismatches. `git status --short -- <deliverable paths>` is empty.
