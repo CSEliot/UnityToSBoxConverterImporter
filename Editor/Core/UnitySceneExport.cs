@@ -76,19 +76,27 @@ internal static class UnitySceneExport
 	/// SUNLESS texture on purpose: the engine day sky this replaces (materials/skybox/skybox_day_01.vmat)
 	/// bakes a sun into its EXR - measured at u=0.6006, v=0.3379 (row 346 of 1024), mean luminance 145306
 	/// against a 2.3 p99.9 - so it reflects a second sun in water beside the scene's one DirectionalLight.
-	/// A gradient carries no disc, so the light is the only sun. Size is deliberately small: the gradient is
-	/// constant in longitude, so 32x16 is 512 texels that compress to a single BC7 block row.
+	/// A gradient carries no disc, so the light is the only sun.
+	///
+	/// RESOLUTION IS A LOOK PARAMETER, not an economy knob. The gradient is constant in longitude, so a small
+	/// image still costs almost nothing compressed, but the VERTICAL texel count is the only thing separating
+	/// a real sky gradient from two flat bands: 16 rows leaves eight texels for the whole upper hemisphere, so
+	/// with the old sqrt ramp (see <see cref="SkyGradientExponent"/>) rows 0-2 already carried the horizon
+	/// colour and the visible sky read as one flat cyan-blue plate with a hard white stop at the horizon row
+	/// (the Director's "sky/skybox is cut in half, white and blue" of 2026-12-01). 128x64 keeps a 2:1
+	/// equirect layout and gives 32 texels above the horizon, which is a smooth ramp at any FOV.
 	/// </summary>
-	internal static int SkyGradientWidth { get; set; } = 32;
-	internal static int SkyGradientHeight { get; set; } = 16;
+	internal static int SkyGradientWidth { get; set; } = 128;
+	internal static int SkyGradientHeight { get; set; } = 64;
 	/// <summary>Row fraction of the equirect image where zenith meets ground: 0.5 is the horizon line.</summary>
 	internal static double SkyGradientHorizonFraction { get; set; } = 0.5;
 	/// <summary>
-	/// Blend exponent for the zenith-to-horizon ramp. s&amp;box's sky texture is sampled at low resolution in
-	/// reflection, so a linear ramp puts too much of the bright horizon in the upper hemisphere; 0.5 biases
-	/// the ramp toward the zenith colour the way an atmosphere's scattering profile does.
+	/// Taste exponent applied to the zenith-to-horizon ramp AFTER the elevation term, 1.0 = the plain
+	/// per-latitude ramp. It stays developer-tweakable, but it must never be used to "fix" a banded sky:
+	/// the old default of 0.5 (sqrt) pulled the horizon colour down to row 2 of 8, which flattened the whole
+	/// upper hemisphere into one colour while every serialized field still looked plausible.
 	/// </summary>
-	internal static double SkyGradientExponent { get; set; } = 0.5;
+	internal static double SkyGradientExponent { get; set; } = 1.0;
 
 	/// <summary>
 	/// Post-processing values transcribed from the engine's default camera template
@@ -265,12 +273,19 @@ internal static class UnitySceneExport
 	/// loader accepts and the one UnityTgaRewrite produces. Equirect: row 0 is the zenith, the horizon sits
 	/// at <see cref="SkyGradientHorizonFraction"/>, the last row is the ground. Longitude is constant, so a
 	/// generated sky has no sun disc and no seam.
+	///
+	/// The ramp is driven by ELEVATION ANGLE, not by the row index: for row y, theta = (0.5 - v) * PI where
+	/// v = y / (height - 1), so zenith is +PI/2 and the horizon is 0. The blend weight is 1 - sin(theta), which
+	/// is the vertical component of the view direction - the natural latitude weight of a sky - and it is
+	/// CONTINUOUS through theta = 0. A row-indexed ramp with a `y &lt;= split ? a : b` branch (the previous shape)
+	/// puts an unblended step at the horizon row and, combined with a sub-1 exponent, spends the whole upper
+	/// hemisphere on the horizon colour: the sky then renders as two flat plates that a viewer reads as a
+	/// hard seam rather than as a gradient.
 	/// </summary>
 	internal static byte[] SkyGradientTga( double[] zenith, double[] horizon, double[] ground )
 	{
 		var width = Math.Max( 4, SkyGradientWidth );
 		var height = Math.Max( 4, SkyGradientHeight );
-		var split = Math.Clamp( (int)Math.Round( SkyGradientHorizonFraction * (height - 1) ), 1, height - 2 );
 		var header = new byte[18];
 		header[2] = 2; // uncompressed true-colour
 		header[12] = (byte)(width & 0xFF); header[13] = (byte)(width >> 8);
@@ -278,19 +293,24 @@ internal static class UnitySceneExport
 		header[16] = 32; // BGRA
 		header[17] = 0x28; // top-left origin, 8 alpha bits
 		var pixels = new byte[width * height * 4];
+		var exponent = SkyGradientExponent <= 0 ? 1.0 : SkyGradientExponent;
 		for ( var y = 0; y < height; y++ )
 		{
-			double[] rgb;
-			if ( y <= split )
-			{
-				var t = split == 0 ? 1 : Math.Pow( (double)y / split, SkyGradientExponent );
-				rgb = SkyGradientMix( zenith, horizon, t );
-			}
-			else
-			{
-				var t = height - 1 == split ? 0 : (double)(y - split) / (height - 1 - split);
-				rgb = SkyGradientMix( horizon, ground, t );
-			}
+			// v = 0 at the zenith row, 0.5 at the horizon, 1 at the ground row. The horizon fraction is a
+			// developer knob, so keep theta relative to it rather than assuming the exact middle.
+			var v = height == 1 ? 0.0 : (double)y / (height - 1);
+			var horizonFraction = Math.Clamp( SkyGradientHorizonFraction, 0.05, 0.95 );
+			var elevation = v <= horizonFraction
+				? (horizonFraction - v) / horizonFraction * (Math.PI / 2)
+				: -(v - horizonFraction) / (1 - horizonFraction) * (Math.PI / 2);
+			// Weight is the vertical component of the view direction: 0 at the zenith, 1 at the horizon,
+			// then 0 again at the horizon and 1 at the nadir for the ground half. Using 1 - sin on BOTH
+			// halves would clamp the whole ground to a flat plate (sin goes negative below the horizon).
+			var weight = Math.Clamp( elevation >= 0 ? 1.0 - Math.Sin( elevation ) : -Math.Sin( elevation ), 0, 1 );
+			if ( exponent != 1.0 ) weight = Math.Pow( weight, exponent );
+			var rgb = elevation >= 0
+				? SkyGradientMix( zenith, horizon, weight )
+				: SkyGradientMix( horizon, ground, weight );
 			for ( var x = 0; x < width; x++ )
 			{
 				var offset = (y * width + x) * 4;

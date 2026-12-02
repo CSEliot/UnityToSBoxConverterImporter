@@ -28,6 +28,12 @@ COMMON
 	StaticCombo( S_RENDER_BACKFACES, F_RENDER_BACKFACES, Sys( ALL ) );
 	StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
 	StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+
+	// Leaf vs Trunk split threshold (Unity Foliage.shadergraph ComparisonNode: VertexColor.b > 0.5).
+	// Declared in COMMON because BOTH stages key off it: the PS picks the leaf/trunk texture set from
+	// it, and the VS wind weight uses the same value, so a vertex cannot be a trunk to one stage and
+	// a leaf to the other.
+	float g_flLeafVertexThreshold < Default( 0.5 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,10/Split,10" ); >;
 }
 
 struct VertexInput
@@ -46,12 +52,27 @@ VS
 {
 	#include "common/vertex.hlsl"
 
-	// NEW MAPPING: optional wind displacement, OFF by default.
+	// NEW MAPPING: wind is OFF by default; this is the conversion-OFF baseline a material inherits
+	// when it binds no wind keys, so the accepted OFF frame reproduces. A material opts in by
+	// setting g_bFoliageWindEnabled and an amplitude. Unity drives this graph from WeatherControl
+	// writing the _WindIntensity/_GaleStrength/_WindDirection globals at
+	// saturate( _WindIntensity ) (Demo.unity windIntensity: 0.172), so Unity foliage is static
+	// without that script; no amplitude is copied from it here because 0.172 is a blend weight, not
+	// a displacement in inches. s&box needs no such script: the per-view constant buffer already
+	// carries the wind direction (g_vWindDirection, core/shaders/vr_common.fxc:34), and the engine's
+	// own foliage shader displaces with it (core/shaders/foliage.shader:144).
 	bool g_bFoliageWindEnabled < UiType( CheckBox ); UiGroup( "Foliage,10/Wind,10" ); Default( 0 ); >;
 	float g_flFoliageWindAmount < Default( 0.0 ); Range( 0.0, 2.0 ); UiGroup( "Foliage,10/Wind,20" ); >;
 	float g_flFoliageWindFreq < Default( 1.0 ); Range( 0.0, 10.0 ); UiGroup( "Foliage,10/Wind,30" ); >;
 	float g_flFoliageWindNoiseScale < Default( 1.0 ); Range( 0.01, 20.0 ); UiGroup( "Foliage,10/Wind,40" ); >;
+	// Fallback direction, used only when the view buffer's wind vector is unset (length 0).
 	float3 g_vFoliageWindDirection < UiType( Color ); Default3( 1.0, 0.0, 0.0 ); UiGroup( "Foliage,10/Wind,50" ); >;
+	// Trunk rows move this fraction of the leaf amplitude (Unity attenuates by vertex colour).
+	float g_flFoliageWindTrunkWeight < Default( 0.25 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,10/Wind,60" ); >;
+	// Height above the mesh pivot at which the sway reaches full amplitude, in inches. The pivot is
+	// the trunk base on these meshes, so the displacement is pinned to zero there. Material tunable,
+	// NOT a value taken from the Unity graph (Unity attenuates by vertex colour only).
+	float g_flFoliageWindHeightScale < Default( 100.0 ); Range( 1.0, 2000.0 ); UiGroup( "Foliage,10/Wind,70" ); >;
 
 	PixelInput MainVs( VertexInput i )
 	{
@@ -60,10 +81,36 @@ VS
 
 		if ( g_bFoliageWindEnabled )
 		{
+			// Engine per-view wind wins; the material direction is a fallback for a scene that
+			// never populated the wind buffer, so the foliage cannot end up silently static.
+			float3 vWindDirection = g_vWindDirection.xyz;
+			if ( dot( vWindDirection, vWindDirection ) < 1e-6 )
+				vWindDirection = g_vFoliageWindDirection;
+			vWindDirection = normalize( vWindDirection );
+
+			// Leaf vs trunk weight: the SAME key the PS leaf/trunk split uses (g_flLeafVertexThreshold,
+			// COMMON, Default 0.5), soft over the first third above the threshold.
+			float flLeaf = saturate( ( i.vColor.b - g_flLeafVertexThreshold ) * 3.0 );
+			// Height falloff: the mesh pivot is the trunk base, so the sway ramps to zero there and
+			// the roots stay planted instead of the whole tree sliding. Shape follows the engine's own
+			// trunk bending (core/shaders/common/trunk_bending.hlsl:11-14 - object-space Z above the
+			// pivot, quadratic).
+			float flHeight = saturate( max( i.vPositionOs.z, 0.0 ) / g_flFoliageWindHeightScale );
+			flHeight *= flHeight;
+			float flWeight = lerp( g_flFoliageWindTrunkWeight, 1.0, flLeaf ) * flHeight;
+
 			float3 vPositionWs = o.vPositionWs.xyz;
-			float flPhase = dot( vPositionWs, g_vFoliageWindDirection.xyz ) * g_flFoliageWindNoiseScale + g_flTime * g_flFoliageWindFreq;
-			float flWave = sin( flPhase );
-			vPositionWs += g_vFoliageWindDirection.xyz * ( flWave * g_flFoliageWindAmount );
+			// World-space phase decorrelates neighbouring instances instead of moving every copy in lockstep.
+			float flPhase = dot( vPositionWs.xy, vWindDirection.xy ) * g_flFoliageWindNoiseScale
+				+ g_flTime * g_flFoliageWindFreq;
+			float flGust = 0.75 + 0.25 * sin( g_flTime * g_flFoliageWindFreq * 0.31 );
+			float flSway = sin( flPhase ) * flGust * g_flFoliageWindAmount * flWeight;
+
+			vPositionWs += vWindDirection * flSway;
+			// Leaf flutter perpendicular to the wind, so cards do not translate as one rigid sheet.
+			vPositionWs += float3( -vWindDirection.y, vWindDirection.x, 0.0 )
+				* ( sin( flPhase * 1.7 ) * 0.25 * g_flFoliageWindAmount * flWeight * flLeaf );
+
 			o.vPositionWs.xyz = vPositionWs;
 			o.vPositionPs.xyzw = Position3WsToPs( vPositionWs );
 		}
@@ -111,8 +158,7 @@ PS
 
 	#include "common/pixel.hlsl"
 
-	// Leaf vs Trunk split threshold (Unity Foliage.shadergraph ComparisonNode: VertexColor.b > 0.5).
-	float g_flLeafVertexThreshold < Default( 0.5 ); Range( 0.0, 1.0 ); UiGroup( "Foliage,10/Split,10" ); >;
+	// g_flLeafVertexThreshold is declared in COMMON (the VS wind weight uses the same key).
 
 	// Leaf colour and noise (Unity _Leaf_Flat_Color, _Leaf_Base_Color, _Leaf_Noise_Color, _Leaf_Noise_Large_Color).
 	bool g_bLeafFlatColor < UiType( CheckBox ); UiGroup( "Foliage,20/Leaf Color,10" ); Default( 0 ); >;

@@ -29,7 +29,7 @@ public sealed record GraphNode( string Id, string Type, string Name, IReadOnlyLi
 	string PropertyId, double Value, string Descriptor, int ComparisonType, int OutputChannel, int Space,
 	IReadOnlyList<double> Color );
 public sealed record GraphEdge( string FromNode, int FromSlot, string ToNode, int ToSlot );
-public sealed record GraphModel( IReadOnlyList<GraphProperty> Properties, IReadOnlyList<GraphNode> Nodes, IReadOnlyList<GraphEdge> Edges, IReadOnlyList<GraphNode> ActiveBlocks )
+public sealed record GraphModel( IReadOnlyList<GraphProperty> Properties, IReadOnlyList<GraphNode> Nodes, IReadOnlyList<GraphEdge> Edges, IReadOnlyList<GraphNode> ActiveBlocks, int RenderFace = 0 )
 {
 	public GraphNode Node( string id ) => Nodes.FirstOrDefault( n => n.Id == id );
 	public GraphProperty Property( string id ) => Properties.FirstOrDefault( p => p.Id == id );
@@ -127,7 +127,7 @@ public static class ShaderGraphModelBuilder
 			edgeIndex++;
 		}
 
-		var model = new GraphModel( properties, nodes, edges, Array.Empty<GraphNode>() );
+		var model = new GraphModel( properties, nodes, edges, Array.Empty<GraphNode>(), doc.RenderFace );
 		var blocks = new List<GraphNode>();
 		foreach ( var contextName in new[] { "m_VertexContext", "m_FragmentContext" } )
 		{
@@ -536,8 +536,17 @@ public sealed class ShaderGraphEmitContext
 
 	public static string NormalWorldExpression() => "i.vNormalWs";
 
-	public string PositionExpression( GraphNode node ) =>
-		( node?.Space ?? 2 ) == 0 ? "i.vPositionOs" : "m.WorldPosition";
+	/// <summary>
+	/// Unity PositionNode spaces: 0 object, 1 view, 2 world, 3 tangent. Only object space survives the
+	/// axis conversion unchanged (the mesh basis is the same); the world position is s&box Z-up, so a
+	/// graph that uses it as height must get it back in Unity axes first.
+	/// </summary>
+	public string PositionExpression( GraphNode node )
+	{
+		if ( ( node?.Space ?? 2 ) == 0 ) return "i.vPositionOs";
+		UseCommon( "SgUnityWorldPosition" );
+		return "SgUnityWorldPosition( m.WorldPosition )";
+	}
 
 	/// <summary>Width inference for typed block assignments; 0 means untyped/bool.</summary>
 	public int WidthOf( string expression )
@@ -586,7 +595,8 @@ public sealed class ShaderGraphEmitContext
 		foreach ( var function in new[] { "saturate", "sin", "cos", "normalize", "floor", "frac", "abs", "max", "min", "pow", "lerp" } )
 			if ( e.StartsWith( function + "(", StringComparison.Ordinal ) )
 				return SplitTopLevelArguments( e ).Select( WidthOf ).DefaultIfEmpty( 1 ).Max();
-		if ( e.StartsWith( "m.WorldPosition", StringComparison.Ordinal ) || e.StartsWith( "i.vNormalWs", StringComparison.Ordinal )
+		if ( e.StartsWith( "SgUnityWorldPosition", StringComparison.Ordinal )
+			|| e.StartsWith( "m.WorldPosition", StringComparison.Ordinal ) || e.StartsWith( "i.vNormalWs", StringComparison.Ordinal )
 			|| e.StartsWith( "i.vPositionOs", StringComparison.Ordinal ) ) return 3;
 		return 1;
 	}
@@ -742,18 +752,18 @@ public sealed class ShaderGraphEmitContext
 			diagnostics.Add( new( "sg-unresolved-input", node.Id, node.Type, $"Property {node.PropertyId} is missing from the graph file." ) );
 			return Format( 0 );
 		}
-		if ( PipelineGlobals.Contains( property.Reference ) )
-			diagnostics.Add( new( "sg-unsupported-node", node.Id, node.Type,
-				$"Pipeline/script global '{property.Reference}' cannot be reconstructed from the graph; an opaque uniform was emitted." ) );
+		if ( ShaderGraphPipelineGlobals.IsScriptGlobal( property.Reference ) )
+		{
+			// Never a per-material uniform. A g_* name derived from a Unity script global collides with
+			// the engine's own per-view uniform (g_vWindDirection is a member of the view constant
+			// buffer in core/shaders/vr_common.fxc), so a generated material of that name would shadow
+			// the real wind with its serialized zero. The converter reports the whole set once per
+			// graph (sg-pipeline-global) instead of once per node.
+			if ( ShaderGraphPipelineGlobals.TryEngineExpression( property.Reference, out var engine ) ) return engine;
+			return Format( property.Default );
+		}
 		return Uniform( property );
 	}
-
-	/// <summary>Unity values supplied by C#/the pipeline; never fabricate a value for these.</summary>
-	static readonly HashSet<string> PipelineGlobals = new( StringComparer.OrdinalIgnoreCase )
-	{
-		"_WindDirection", "_TerrainHeightMap", "_TerrainPos", "_TerrainSize", "_GaleStrength",
-		"_WindIntensity", "_Use_Global_Weather_Controller", "unity_LODFade"
-	};
 
 	string Uniform( GraphProperty property )
 	{
@@ -769,5 +779,61 @@ public sealed class ShaderGraphEmitContext
 		var chars = ( reference ?? string.Empty ).Where( char.IsLetterOrDigit ).ToArray();
 		if ( chars.Length == 0 ) return "Property";
 		return char.ToUpperInvariant( chars[0] ) + new string( chars.Skip( 1 ).ToArray() );
+	}
+}
+
+/// <summary>
+/// A Unity script/pipeline global is a lookup into a channel some C# or SRP code writes
+/// (<c>Shader.SetGlobalVector</c>), not a value the graph carries. Minting a per-material uniform for
+/// it invents a zero, and because the minted name is <c>g_</c> + the reference, <c>_WindDirection</c>
+/// becomes <c>g_vWindDirection</c> — the exact name of the engine's per-view wind uniform. The
+/// generated material then shadows the real wind with its serialized zero.
+/// </summary>
+public static class ShaderGraphPipelineGlobals
+{
+	/// <summary>Reference names that only Unity C# or the render pipeline can supply.</summary>
+	public static readonly HashSet<string> References = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"_WindDirection", "_TerrainHeightMap", "_TerrainPos", "_TerrainSize", "_GaleStrength",
+		"_WindIntensity", "_Use_Global_Weather_Controller", "unity_LODFade"
+	};
+
+	public static bool IsScriptGlobal( string reference ) =>
+		!string.IsNullOrEmpty( reference ) && References.Contains( reference );
+
+	/// <summary>
+	/// Exact engine equivalents only. s&box carries wind per view
+	/// (core/shaders/vr_common.fxc:34-35 <c>g_vWindDirection</c>,
+	/// <c>g_vWindStrengthFreqMulHighStrength</c>), so Unity's wind direction maps onto a real value
+	/// that the engine updates every frame. Anything without an exact equivalent stays at its
+	/// serialized default and is named in the report rather than given invented semantics.
+	/// </summary>
+	public static bool TryEngineExpression( string reference, out string expression )
+	{
+		if ( string.Equals( reference, "_WindDirection", StringComparison.OrdinalIgnoreCase ) )
+		{
+			expression = "g_vWindDirection.xyz";
+			return true;
+		}
+		expression = null;
+		return false;
+	}
+
+	/// <summary>One deterministic line naming every script global a graph depends on, sorted.</summary>
+	public static string Describe( IEnumerable<string> references )
+	{
+		var named = ( references ?? Array.Empty<string>() ).Where( IsScriptGlobal )
+			.Distinct( StringComparer.OrdinalIgnoreCase )
+			.OrderBy( name => name, StringComparer.OrdinalIgnoreCase ).ToArray();
+		if ( named.Length == 0 ) return string.Empty;
+
+		var aliased = named.Where( name => TryEngineExpression( name, out _ ) ).ToArray();
+		var defaults = named.Where( name => !TryEngineExpression( name, out _ ) ).ToArray();
+		var parts = new List<string>();
+		if ( aliased.Length > 0 )
+			parts.Add( $"{string.Join( ", ", aliased )} bound to the engine per-view wind buffer" );
+		if ( defaults.Length > 0 )
+			parts.Add( $"{string.Join( ", ", defaults )} left at the graph's serialized default (no s&box equivalent)" );
+		return $"Unity script globals are not material uniforms: {string.Join( "; ", parts )}.";
 	}
 }

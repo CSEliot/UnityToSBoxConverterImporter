@@ -66,8 +66,16 @@ public static class UnityShaderGraphConverter
 			inlined = result.InlinedSubgraphCount;
 		}
 		var manifest = new ShaderGraphManifest( model.Properties );
+		// One line per graph, not one per node: a graph with a wind chain otherwise reports the same
+		// script global dozens of times. The manifest skipped these properties, so the report is the
+		// only place a reader learns the graph depended on a Unity-side value.
+		var scriptGlobals = ShaderGraphPipelineGlobals.Describe( model.Properties.Select( property => property.Reference ) );
+		if ( scriptGlobals.Length > 0 )
+			diagnostics.Add( new( "sg-pipeline-global", string.Empty, "ShaderProperty", scriptGlobals ) );
 		var context = new ShaderGraphEmitContext( model, diagnostics, manifest );
-		var emitted = ShaderGraphEmitter.Emit( sourceName, document.Count, model.Properties.Count,
+		// Header count = parameter declarations actually emitted (script globals declare nothing), so
+		// the artifact states what it contains instead of the raw graph property count.
+		var emitted = ShaderGraphEmitter.Emit( sourceName, document.Count, manifest.Parameters.Count,
 			model, context, manifest, diagnostics, IsUnlitGraph( sourceName ) );
 
 		if ( ShaderGraphSettings.UnsupportedPolicy == ShaderGraphUnsupportedPolicy.Fail && diagnostics.Count > 0 )

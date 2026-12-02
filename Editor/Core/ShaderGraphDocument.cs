@@ -23,6 +23,51 @@ public sealed class ShaderGraphDocument
 	public int Count => objects.Count;
 	public JsonElement Graph => objects.FirstOrDefault( o => ShortType( o ) == "GraphData" );
 
+	/// <summary>
+	/// Unity's Render Face on the graph's target: 0 Front, 1 Back, 2 Both. This is a graph-level
+	/// material render state that no material property can override, so a converted shader has to
+	/// carry it or surfaces drawn from the other side (a sky dome seen from outside, a
+	/// Generic_Standard mesh) disappear. Read from the target object, whatever pipeline target type.
+	/// </summary>
+	public int RenderFace
+	{
+		get
+		{
+			// The target can be its own top-level serialized object or nested in GraphData's
+			// m_Targets array depending on the Unity version, so scan every object recursively.
+			foreach ( var o in objects )
+			{
+				if ( TryFindNumber( o, "m_RenderFace", out var face ) ) return (int)face;
+			}
+			return 0;
+		}
+	}
+
+	static bool TryFindNumber( JsonElement element, string name, out double value )
+	{
+		value = 0;
+		if ( element.ValueKind == JsonValueKind.Object )
+		{
+			foreach ( var property in element.EnumerateObject() )
+			{
+				if ( property.NameEquals( name ) && property.Value.ValueKind == JsonValueKind.Number )
+				{
+					value = property.Value.GetDouble();
+					return true;
+				}
+				if ( TryFindNumber( property.Value, name, out value ) ) return true;
+			}
+		}
+		else if ( element.ValueKind == JsonValueKind.Array )
+		{
+			foreach ( var item in element.EnumerateArray() )
+			{
+				if ( TryFindNumber( item, name, out value ) ) return true;
+			}
+		}
+		return false;
+	}
+
 	public static ShaderGraphDocument Parse( string text )
 	{
 		if ( text == null ) throw new ArgumentNullException( nameof( text ) );

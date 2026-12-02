@@ -208,6 +208,12 @@ public sealed class UnityMaterial
 	public static IEnumerable<string> References( string text ) => GuidPattern.Matches( text )
 		.Select( m => m.Groups[1].Value ).Where( g => g.Any( c => c != '0' ) ).Distinct( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>Equal within 1e-6 on both components; a missing pair reads as the shader default
+	/// (1 for a scale, 0 for an offset), so "absent" and "default" compare equal.</summary>
+	static bool SameVec2( double[] a, double[] b, double fallback ) =>
+		Math.Abs( (a?[0] ?? fallback) - (b?[0] ?? fallback) ) <= 1e-6
+		&& Math.Abs( (a?[1] ?? fallback) - (b?[1] ?? fallback) ) <= 1e-6;
+
 	public static UnityMaterial Parse( string text )
 	{
 		if ( text.Contains( "TerrainLayer:" ) && !text.Contains( '\0' ) ) return ParseTerrainLayer( text );
@@ -248,9 +254,22 @@ public sealed class UnityMaterial
 				if ( xy.Success ) (line.Contains( "m_Scale:" ) ? result.textureScale : result.textureOffset)[property] =
 					new[] { double.Parse( xy.Groups[1].Value, CultureInfo.InvariantCulture ), double.Parse( xy.Groups[2].Value, CultureInfo.InvariantCulture ) };
 			}
-			if ( line.Contains( "m_Scale:" ) && !Regex.IsMatch( line, @"x:\s*1(?:\.0+)?\s*,\s*y:\s*1(?:\.0+)?\s*}" ) ||
-				line.Contains( "m_Offset:" ) && !Regex.IsMatch( line, @"x:\s*0(?:\.0+)?\s*,\s*y:\s*0(?:\.0+)?\s*}" ) )
-				result.Warnings.Add( "Texture tiling/offset needs manual adjustment." );
+		}
+		// A .vmat carries ONE UV transform: ToVmat emits g_vTexCoordScale/Offset from the albedo slot
+		// (the first colour property whose texture resolves). Unity stores a pair per slot, so the
+		// only slots that lose information are BOUND ones whose pair differs from the albedo slot's;
+		// an unbound slot (m_Texture {fileID: 0}) has no transform that reaches the vmat, and an
+		// identical pair is the albedo transform itself, so neither is a warning.
+		if ( result.Textures.Count > 0 )
+		{
+			var albedo = ColorProperties.FirstOrDefault( p => result.Textures.ContainsKey( p ) ) ?? result.Textures.Keys.First();
+			var albedoScale = result.textureScale.GetValueOrDefault( albedo );
+			var albedoOffset = result.textureOffset.GetValueOrDefault( albedo );
+			var differing = result.Textures.Keys.Where( slot =>
+				!SameVec2( result.textureScale.GetValueOrDefault( slot ), albedoScale, 1 )
+				|| !SameVec2( result.textureOffset.GetValueOrDefault( slot ), albedoOffset, 0 ) ).ToArray();
+			if ( differing.Length > 0 )
+				result.Warnings.Add( $"Texture tiling/offset differs from the albedo slot '{albedo}' on {differing.Length} slot(s) ({string.Join( ", ", differing.Take( 3 ) )}{(differing.Length > 3 ? ", ..." : "")}); a .vmat has one g_vTexCoordScale/Offset pair, so those slots keep the albedo transform." );
 		}
 		if ( result.Textures.ContainsKey( "_MetallicGlossMap" ) || result.Textures.ContainsKey( "_MaskMap" ) )
 			result.Warnings.Add( "Packed metallic/smoothness or HDRP mask maps need channel separation; scalar metallic/roughness values were used." );
@@ -484,6 +503,54 @@ public sealed class UnityMaterial
 			+ $"normal = {Describe( useNormal, normalFace, "_Triplanar_Normal_Texture_", "" )}. "
 			+ $"s&box's single-texture complex.shader route cannot reproduce Unity's orientation blend. "
 			+ $"Controlled by PreferTriplanarSideTextures / TriplanarSingleTextureFace.";
+	}
+
+	/// <summary>
+	/// NEW MAPPING (Shader Graph triplanar, generated-shader route): the converted graph keeps Unity's
+	/// three-face orientation blend, but the emitted shader cannot express it. Measured in
+	/// imported/shadergraph/polygonshader_sg.shader: the Top and Side weights are the constants 1.0
+	/// with no surface-normal term, the Side face is projected from a constant U
+	/// (float3 t22 = t21.z * 0.000000; float2 t23 = float2( t22, t21.y )), and the triplanar normal is
+	/// assembled from a zero vector (float3 t184 = float3( t183 ) with t183 = 0, then
+	/// normalize( float3( ( t180.xy + t184.xy ) * 0.5, t180.z * t184.z ) )). On a rock mesh that renders
+	/// one texture column smeared across the model instead of texture that fits its geometry. Bind the
+	/// single side face through the shader's base-texture path on the mesh's own UVs instead - the same
+	/// face ApplyTriplanarSingleFace already selects for the hand-port route - and clear both triplanar
+	/// flags, which is also what makes the normal term well-formed. Developer-tweakable through the same
+	/// PreferTriplanarSideTextures / TriplanarSingleTextureFace knobs; with the flag off the legacy
+	/// triplanar bindings are emitted unchanged.
+	/// </summary>
+	string ApplyTriplanarToGeneratedShader( Func<string, string> resolve, List<(string Key, string Value)> values )
+	{
+		if ( !PreferTriplanarSideTextures || Number( "_Enable_Triplanar_Texture", 0 ) != 1 ) return null;
+
+		var faces = TriplanarSingleTextureFace == TriplanarFace.Bottom
+			? new[] { "Bottom", "Side" } : new[] { "Side", "Bottom" };
+		string face = null, path = null;
+		foreach ( var candidate in faces )
+		{
+			if ( Textures.TryGetValue( "_Triplanar_Texture_" + candidate, out var guid ) && resolve( guid ) is string resolved )
+			{
+				face = candidate;
+				path = resolved;
+				break;
+			}
+		}
+		if ( face == null ) return null;
+
+		var scale = textureScale.GetValueOrDefault( "_Triplanar_Texture_" + face ) ?? new[] { 1.0, 1.0 };
+		void Set( string key, string value )
+		{
+			values.RemoveAll( v => v.Key == key );
+			values.Add( (key, value) );
+		}
+		Set( "g_bEnableTriplanarTexture", Quote( "0" ) );
+		Set( "g_bEnableTriplanarNormals", Quote( "0" ) );
+		Set( "g_bEnableBaseTexture", Quote( "1" ) );
+		Set( "TextureBaseTexture", Quote( path ) );
+		Set( "g_vBaseTiling", Quote( $"[{C( scale[0] )} {C( scale[1] )}]" ) );
+
+		return $"NEW MAPPING (Shader Graph triplanar, generated shader): albedo = {face} face (TextureBaseTexture from _Triplanar_Texture_{face}) on mesh UVs; g_bEnableTriplanarTexture/g_bEnableTriplanarNormals 0. The converted graph's triplanar blend is not usable (constant 1.0 Top+Side weights, Side projected from a constant U, triplanar normal normalized from a zero vector). Controlled by PreferTriplanarSideTextures / TriplanarSingleTextureFace.";
 	}
 
 	public string ToVmat( Func<string, string> resolve )
@@ -827,6 +894,8 @@ public sealed class UnityMaterial
 			if ( parameter.HlslType is not ("float" or "bool") || !Numbers.TryGetValue( reference, out var number ) ) continue;
 			values.Add( (parameter.Name, Quote( parameter.HlslType == "bool" ? (number != 0 ? "1" : "0") : F( number ) )) );
 		}
+
+		if ( ApplyTriplanarToGeneratedShader( resolve, values ) is string triplanarGenerated ) Information.Add( triplanarGenerated );
 
 		var text = new StringBuilder( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n	shader " + Quote( GeneratedShaderPath ) + "\n" );
 		// The generated shader declares F_ALPHA_TEST / F_TRANSLUCENT and vr_common_features' F_RENDER_BACKFACES;

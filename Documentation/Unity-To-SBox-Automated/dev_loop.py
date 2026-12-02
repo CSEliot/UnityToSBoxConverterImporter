@@ -58,6 +58,7 @@ class LoopContext:
         harness_timeout: int,
         compile_timeout: int,
         cli_timeout: int,
+        import_shaders: bool = False,
     ) -> None:
         self.execute = execute
         self.project_dir = project_dir
@@ -71,6 +72,7 @@ class LoopContext:
         self.harness_timeout = harness_timeout
         self.compile_timeout = compile_timeout
         self.cli_timeout = cli_timeout
+        self.import_shaders = import_shaders
         self.out_dir_created = False
 
     def mutate(self, desc: str, fn):
@@ -436,17 +438,20 @@ def step_import(ctx: LoopContext, subfolders: str) -> Path:
             stage="dotnet build harness",
         )
         # harness exits 1 when unresolved source gaps exist; check conversion-skipped in report JSON
+        harness_argv = [str(harness_exe)]
+        if ctx.import_shaders:
+            harness_argv.append("--import-shaders")
+        harness_argv += [
+            "--scenes",
+            "-h",
+            "--folders",
+            subfolders,
+            str(ctx.unity_src),
+            str(ctx.project_dir / "Assets"),
+            str(report_path),
+        ]
         proc = _run_checked(
-            [
-                str(harness_exe),
-                "--scenes",
-                "-h",
-                "--folders",
-                subfolders,
-                str(ctx.unity_src),
-                str(ctx.project_dir / "Assets"),
-                str(report_path),
-            ],
+            harness_argv,
             cwd=ctx.project_dir,
             timeout=ctx.harness_timeout,
             stage="harness import",
@@ -471,8 +476,9 @@ def step_import(ctx: LoopContext, subfolders: str) -> Path:
         for line in vo.stdout.splitlines()[-3:]:
             print(f"  {line}")
 
+    shader_note = " [--import-shaders]" if ctx.import_shaders else ""
     ctx.mutate(
-        f"Build Release harness + import {ctx.unity_src.name} (--folders {subfolders}) + run verify_output.py",
+        f"Build Release harness + import {ctx.unity_src.name} (--folders {subfolders}){shader_note} + run verify_output.py",
         _import,
     )
     return report_path
@@ -502,6 +508,29 @@ def step_compile(ctx: LoopContext) -> None:
             print(f"  compiler {c['Name']}: success={c['Success']} errors={c['Errors']} warnings={c['Warnings']}")
             if not c["Success"] or c["Errors"]:
                 raise SystemExit(f"ABORT: compiler failed for {c['Name']}: {c}")
+
+        # Shader resources compiled INSIDE a running editor never enter that session's resource
+        # index: every material referencing them then reports
+        #   MaterialCompiler LoadVfxAndFeatureCombo: Error opening shader "<path>.shader"
+        # and renders the engine's red/black error checker (measured 2026-12-02: five generated
+        # ShaderGraph shaders, the skydome among them, while the same tree renders correctly after
+        # a restart). Restart ONCE, and only the editor this step launched: a hand-opened editor
+        # would be someone else's unsaved work, so it is checked and refused, never killed.
+        st = get_editor_status(ctx)
+        if not st:
+            raise SystemExit("ABORT: editor_status did not answer before the compile restart.")
+        assert_no_unsaved_changes(ctx, st)
+        print(f"  restarting the editor so shaders compiled in this session are indexed (PID {pid})")
+        _stop_editor_pids(ctx, [pid])
+        remaining = find_editor_pids_for_project(ctx.sbproj)
+        if remaining:
+            raise SystemExit(
+                f"ABORT: editor(s) {remaining} still running for {ctx.sbproj.name} after the compile "
+                f"restart; refusing to launch a second one against the same project."
+            )
+        restarted = _launch_editor_detached(ctx)
+        print(f"Launched detached sbox-dev (PID={restarted}) after the compile restart...")
+        _wait_editor_ready(ctx, expect_assets_compile=False)
 
     ctx.mutate(f"Launch Dev sbox-dev ({ctx.engine_dir}) and compile all imported assets", _compile)
 
@@ -745,8 +774,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         sp.add_argument("--play-wait", type=float, default=10.0)
         sp.add_argument("--shot-wait", type=float, default=2.0)
         sp.add_argument("--harness-timeout", type=int, default=300)
-        sp.add_argument("--compile-timeout", type=int, default=480)
+        sp.add_argument("--compile-timeout", type=int, default=1200)
         sp.add_argument("--cli-timeout", type=int, default=30)
+        sp.add_argument(
+            "--import-shaders",
+            action="store_true",
+            default=False,
+            help="Run the harness with --import-shaders (enables Shader Graph conversion; default off).",
+        )
     return parser.parse_args(argv)
 
 
@@ -780,6 +815,7 @@ def main(argv: list[str]) -> int:
         harness_timeout=args.harness_timeout,
         compile_timeout=args.compile_timeout,
         cli_timeout=args.cli_timeout,
+        import_shaders=args.import_shaders,
     )
 
     extra_views = args.extra_views.resolve() if args.extra_views else None

@@ -22,6 +22,14 @@ MODES
 COMMON
 {
 	#include "common/shared.hlsl"
+	float3 SgUnityWorldPosition( float3 sboxWorld )
+	{
+		// Unity (left-handed, Y up, Z forward) -> s&box (right-handed, Z up, X forward, Y left) is
+		// sbox = ( unity.z, -unity.x, unity.y ) * 39.37 (UnityPrefabExport.UnitsPerMetre, inches per
+		// metre). Undo the basis swap and the unit scale together: graph Position nodes are authored
+		// in Unity metres, and the offsets they compare against are metres too.
+		return float3( -sboxWorld.y, sboxWorld.z, sboxWorld.x ) / 39.37;
+	}
 	float SgHash21( float2 v )
 	{
 		return frac( sin( dot( v, float2( 12.9898, 78.233 ) ) ) * 43758.5453 );
@@ -89,7 +97,7 @@ PS
 	float3 g_vS2Tint < UiGroup( "ShaderGraph,40" ); Default3( 0.800000, 0.900000, 1.000000 ); >;
 	float4 g_vS2Color < UiType( Color ); UiGroup( "ShaderGraph,50" ); Default4( 1.000000, 0.500000, 0.250000, 1.000000 ); >;
 	CreateInputTexture2D( TextureS2Map, Srgb, 8, "", "_color", "ShaderGraph,60", Default3( 1.0, 1.0, 1.0 ) );
-	Texture2D g_tS2Map < Channel( RGB, Box( TextureS2Map ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
+	Texture2D g_tS2Map < Channel( RGBA, Box( TextureS2Map ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
 	float g_flS2Strength < UiGroup( "ShaderGraph,70" ); Default( 1.500000 ); >;
 
 	float4 MainPs( PixelInput i ) : SV_Target0
@@ -120,7 +128,7 @@ PS
 		float t21 = g_flS2Strength;
 		float3 t22 = normalize( float3( t20.xy * t21, t20.z ) );
 		float3 t23 = float3( 0.000000, 1.000000, 0.000000 );
-		float3 t24 = m.WorldPosition;
+		float3 t24 = SgUnityWorldPosition( m.WorldPosition );
 		float3 t25 = g_vS2Tint;
 		float3 t26 = t24 * t25;
 		float3 t27 = lerp( t23, t26, saturate( float3( t16 ) ) );

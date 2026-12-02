@@ -306,6 +306,146 @@ public static class UnityImport
 		return slash < 0 ? "" : dir.Substring( slash + 1 );
 	}
 
+	/// <summary>IDE / OS metadata folders a package can carry; none of them is a Unity asset.</summary>
+	static readonly Regex NonAssetFolder = new( @"[/\\]\.(idea|vs|vscode|git)[/\\]|[/\\]__MACOSX[/\\]", RegexOptions.IgnoreCase );
+
+	/// <summary>What the report does with a warning category it recognises.</summary>
+	enum WarningDisposition
+	{
+		/// <summary>An expected source limit or a success notice: keep the text, report it as Information.</summary>
+		Demote,
+		/// <summary>Not actionable for anyone reading the report: drop it, and count it in one Information line.</summary>
+		Ignore,
+		/// <summary>
+		/// A confirmed defect this policy does not own: the Warning line stays exactly as emitted, and the
+		/// category is counted once so it reads as a known class instead of an unnamed leftover.
+		/// </summary>
+		Keep,
+		/// <summary>
+		/// One cause reported once per object: the lines are dropped as Warnings and replaced by ONE
+		/// Information line with the count, up to three samples and the reason. Only for a category whose
+		/// members share a single cause, so N copies add no information a reader could act on separately.
+		/// </summary>
+		Collapse,
+	}
+
+	/// <summary>One documented disposition: the category, its matcher, what happens and why.</summary>
+	sealed record WarningRule( string Category, Func<string, bool> Match, WarningDisposition Disposition, string Reason );
+
+	/// <summary>
+	/// The importer report's warning policy, in match order (Director, 2026-12-01: "Warnings should be
+	/// addressed or we decide they're useless warnings and we build in ignores for them"). A warning no
+	/// rule matches stays a Warning: an unexplained warning is a defect to fix, never a category to hide.
+	/// Every rule's reason is printed with its count, so the report states why a line is no longer a
+	/// warning and nothing is dropped without a trace. Add a rule only for a category that has been
+	/// censused; never widen one to make a count fall.
+	/// </summary>
+	static readonly WarningRule[] WarningsPolicy =
+	{
+		new( "ide-metadata", s => s.EndsWith( ": no .meta sidecar.", StringComparison.Ordinal ) && NonAssetFolder.IsMatch( s ),
+			WarningDisposition.Ignore,
+			"IDE and OS metadata folders are not Unity assets, so no .meta sidecar is expected for their files" ),
+		new( "terrain-layer-notice", s => s.Contains( "Terrain layer converted; review world tiling", StringComparison.Ordinal ),
+			WarningDisposition.Demote,
+			"the layer did convert; the line is a review hint for the terrain material editor, not a defect" ),
+		new( "texture-tiling-offset", s => s.Contains( "Texture tiling/offset differs from the albedo slot '", StringComparison.Ordinal ),
+			WarningDisposition.Collapse,
+			"a .vmat has one g_vTexCoordScale/Offset pair, so a bound slot whose Unity scale/offset differs from the albedo slot's keeps the albedo transform; the loss is real but has exactly one cause per material, so the per-material copies collapse into one line naming three of them (Director, 2026-12-02: mute the class, keep the trace)" ),
+		new( "bone-plain-objects", s => s.Contains( "bone object(s) with other components or children were kept as plain objects", StringComparison.Ordinal ),
+			WarningDisposition.Demote,
+			"s&box bone parenting cannot adopt a bone that owns components or children; the objects are kept in place, so nothing leaves the hierarchy" ),
+		new( "meshcollider-skipped", s => s.Contains( "MeshCollider without a converted mesh on the same object was skipped.", StringComparison.Ordinal ),
+			WarningDisposition.Collapse,
+			"the collider's m_Mesh names a separate collision-only FBX that the import writes no model for (CollisionOnly, no VMDL, and its hull is recorded only for wrapper prefabs), so the generated model carries no hull for it: collision for that object is genuinely lost. One cause repeated per object, so the per-object copies collapse into one line" ),
+		// Measured census of the six remaining Warnings in the shaders-ON SyntyForest import: the scene places
+		// SM_Env_Tree_Fruit_03 once, and its six LOD renderers (Leaves/Trunk LOD0..2) are dropped because the
+		// mesh id has no name in the FBX .meta (internalIDToNameTable is empty) and the generated model was
+		// rewritten onto the LOD-card meshes, so Context.ModelFor has no entry. The owner of the scene/model
+		// export fixes it; this policy only names and counts it, so the six stay visible as Warnings and a
+		// seventh, different warning cannot hide behind them.
+		new( "renderer-skipped-no-model", s => s.Contains( "no generated model for mesh '", StringComparison.Ordinal )
+				&& s.EndsWith( "; renderer skipped.", StringComparison.Ordinal ),
+			WarningDisposition.Keep,
+			"a renderer whose mesh id resolves to no name in the source FBX is dropped by the scene/model export, so it is a real content gap and stays a Warning; it is counted here only to keep the class visible and is not suppressed" ),
+	};
+
+	/// <summary>
+	/// A report code whose warning copy must stay visible even though the issue is also in Unresolved.
+	/// The water hand-port skip deliberately reuses sg-conversion-skipped, and the Director must be able
+	/// to see that every material of that graph kept its hand-written route without cross-reading
+	/// Unresolved. It is a Warning-severity line by design: never collapse or demote it.
+	/// </summary>
+	static bool KeepsWarningCopy( string code ) => code == "sg-conversion-skipped";
+
+	/// <summary>
+	/// Applies <see cref="WarningsPolicy"/> to the collected warnings and records every move it makes.
+	/// A warning that restates an Unresolved entry is collapsed INTO that entry, because the report
+	/// already carries the issue once and a person fixes it from the Unresolved list. Returns the
+	/// warnings the report keeps; the caller writes both the report JSON and the result from it.
+	/// </summary>
+	static string[] ApplyWarningsPolicy( List<string> warnings, ImportIssue[] issues, List<string> information )
+	{
+		// Exact strings only: Issue() and the plan-issue echo both write "{Asset}: {Message}", so an
+		// unresolved entry and its warning copy are byte-identical. A prefix test could swallow a
+		// different warning that merely shares the opening words.
+		var echo = new HashSet<string>( issues.Where( i => !KeepsWarningCopy( i.Code ) )
+			.Select( i => $"{i.Asset}: {i.Message}" ), StringComparer.Ordinal );
+		var kept = new List<string>();
+		var collapsed = 0;
+		var counts = new Dictionary<string, int>( StringComparer.Ordinal );
+		// Up to three sample lines per collapsed category: enough to find the objects, few enough that
+		// the single Information line stays one line.
+		var samples = new Dictionary<string, List<string>>( StringComparer.Ordinal );
+		var matched = new List<string>();
+		foreach ( var warning in warnings.Distinct() )
+		{
+			if ( echo.Contains( warning ) ) { collapsed++; continue; }
+			if ( WarningsPolicy.FirstOrDefault( r => r.Match( warning ) ) is not WarningRule rule ) { kept.Add( warning ); continue; }
+			if ( !counts.ContainsKey( rule.Category ) ) matched.Add( rule.Category );
+			counts[rule.Category] = counts.GetValueOrDefault( rule.Category ) + 1;
+			// A collapsed line is not emitted here: the category is reported once below, so a cause
+			// behind N objects costs one line instead of N.
+			if ( rule.Disposition == WarningDisposition.Collapse )
+			{
+				if ( !samples.TryGetValue( rule.Category, out var list ) ) samples[rule.Category] = list = new();
+				if ( list.Count < 3 ) list.Add( WarningHead( warning ) );
+				continue;
+			}
+			// Demoted lines keep their exact text, so a reader can still find and act on each asset.
+			if ( rule.Disposition == WarningDisposition.Demote ) information.Add( warning );
+			// A kept defect stays a Warning; its rule exists so the census names the class instead of leaving
+			// it among the unmatched lines, where a genuinely new warning would look identical.
+			if ( rule.Disposition == WarningDisposition.Keep ) kept.Add( warning );
+		}
+		if ( collapsed > 0 )
+			information.Add( $"Warnings policy: {collapsed} warning(s) restated an Unresolved entry word for word and were collapsed into it; Unresolved is the actionable copy. "
+				+ $"{issues.Count( i => KeepsWarningCopy( i.Code ) )} issue(s) keep their own Warning line because that code reports skipped content." );
+		foreach ( var category in matched )
+		{
+			var rule = WarningsPolicy.First( r => r.Category == category );
+			var outcome = rule.Disposition switch
+			{
+				WarningDisposition.Demote => "reclassified as Information, text unchanged",
+				WarningDisposition.Keep => "kept as Warning(s): a confirmed defect, counted here so it cannot be mistaken for a new category",
+				WarningDisposition.Collapse => "collapsed into this one line: they share one cause, so the per-object copies add nothing",
+				_ => "ignored, not a defect",
+			};
+			// Collapsed categories name where to look; the count is the whole set, the samples are three.
+			var named = rule.Disposition == WarningDisposition.Collapse && samples.TryGetValue( category, out var list ) && list.Count > 0
+				? $" Samples: {string.Join( "; ", list )}."
+				: "";
+			information.Add( $"Warnings policy: {counts[category]} {category} warning(s) {outcome} ({rule.Reason}).{named}" );
+		}
+		return kept.ToArray();
+	}
+
+	/// <summary>"Assets/.../thing.prefab: message" -> "Assets/.../thing.prefab", for a sample name.</summary>
+	static string WarningHead( string warning )
+	{
+		var colon = warning.IndexOf( ": ", StringComparison.Ordinal );
+		return colon > 0 ? warning[..colon] : warning;
+	}
+
 	internal static ImportResult PrepareFiles( ImportPlan plan, string stageDirectory, string destination,
 		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel, ExtractTextureChannels extractChannels = null,
 		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
@@ -1354,6 +1494,9 @@ public static class UnityImport
 			var scenesOff = options.Scenes ? 0 : archive.Assets.Count( a => a.Kind == UnityAssetKind.Scene );
 			if ( scenesOff > 0 ) information.Add( $"{scenesOff} Unity scene(s) were not converted; enable scene import under Advanced to write s&box scenes for them." );
 			var issues = unresolved.Distinct().ToArray();
+			// The policy runs AFTER every conversion has reported, so it sees the whole warning set and
+			// can account for each line it moves; it appends its own grouped Information counters.
+			var reportedWarnings = ApplyWarningsPolicy( warnings, issues, information );
 			var report = new
 			{
 				Package = Path.GetFileName( archive.FileName ), Assets = selected.Length, Converted = conversions,
@@ -1369,13 +1512,13 @@ public static class UnityImport
 					Vmat = plan.Find( a ).Vmat, Tmat = plan.Find( a ).Tmat
 				} ).ToArray(),
 				SceneConversions = sceneConversions.ToArray(),
-				Information = information.ToArray(), Warnings = warnings.Distinct().ToArray()
+				Information = information.ToArray(), Warnings = reportedWarnings
 			};
 			operation = "preparing import details";
 			currentAsset = null;
 			var reportJson = JsonSerializer.Serialize( report, new JsonSerializerOptions { WriteIndented = true } );
 			cancel.ThrowIfCancellationRequested();
-			var prepared = new ImportResult( stage, selected.Length, conversions, files.Select( f => Path.Combine( stage, f + ".iup" ) ).ToArray(), warnings.Distinct().ToArray() ) { Unresolved = issues, Information = information.ToArray(), ReportJson = reportJson };
+			var prepared = new ImportResult( stage, selected.Length, conversions, files.Select( f => Path.Combine( stage, f + ".iup" ) ).ToArray(), reportedWarnings ) { Unresolved = issues, Information = information.ToArray(), ReportJson = reportJson };
 			preserveStage = true;
 
 			return prepared;
@@ -1636,7 +1779,9 @@ public static class UnityImport
 			""";
 		// A bodygroup choice names RenderMeshFile nodes, so a model with bodygroups imports each mesh through its own
 		// named node (the Citizen's layout); one unnamed node importing everything compiles to a single "unnamed_1" mesh.
-		var renderMeshes = lodGroups.Length > 0 || bodyGroups.Count > 0
+		// A single block that imports N meshes also compounds import_scale N times (0.01^N), which rendered the
+		// two-mesh windmill at 1e-4 and the three-mesh warpgate at 1e-6, so multi-mesh FBXs get one block per mesh.
+		var renderMeshes = lodGroups.Length > 0 || bodyGroups.Count > 0 || meshes.Length > 1
 			? string.Join( "\n", meshes.Select( m => RenderMeshFile( m, mesh, new[] { m }, true, scale ) ) )
 			: RenderMeshFile( null, mesh, meshes, meshes.Length > 0, scale );
 		var remapEntries = string.Join( "", remaps.OrderBy( r => r.Key, StringComparer.Ordinal ).Select( r =>

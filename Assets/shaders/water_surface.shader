@@ -118,10 +118,24 @@ PS
 		Material m = Material::Init( i );
 
 		// 1. Sample dual-panning tangent-space water normals.
+		// Unity's Water.shadergraph projects the normal map TOP-DOWN from world position as (worldX, -worldZ)
+		// (TopDownProjectionNormal.shadersubgraph: Position *= Vector3(1,1,-1), then Split.R/Split.B). s&box world
+		// axes are (x,y,z) = unity (z,-x,y), so unity (x,-z) == s&box (-y,-x). Building this UV from
+		// m.WorldPosition.xy instead pairs s&box x with unity z and mirrors one axis, which is what made the
+		// plane's normal animation run against Unity's.
+		float2 vProjectedNormalUv = -m.WorldPosition.yx;
 		float2 vBaseNormalUv = g_bWorldSpaceNormals
-			? ( m.WorldPosition.xy * g_flWorldMetersPerUnit * g_flNormalTiling )
+			? ( vProjectedNormalUv * g_flWorldMetersPerUnit * g_flNormalTiling )
 			: ( i.vTextureCoords.xy * g_flNormalTiling );
-		float2 vPan = float2( 0.7071, 0.7071 ) * ( g_flTime * g_flNormalPanSpeed );
+		// Unity pans that projected UV by (Speed*Time, Speed*Time) inside Panner.shadersubgraph, then multiplies
+		// the whole offset by Vector2(1,-1), so the offset travels (+d,-d) in UV space with d reached on EACH
+		// axis, not along a unit diagonal: the pan vector is (1,-1), not (0.7071,-0.7071). The old pair made the
+		// drift 0.7071x the rate this derivation gives on both axes.
+		// Separate, deliberate scale difference that is NOT folded in here: g_flNormalPanSpeed is emitted as
+		// _Normal_Pan_Speed * 0.04 (UnityWater.WaterMeshNormalPanSpeedScale), while Unity's Panner multiplies
+		// _Normal_Pan_Speed by 0.02, so the shipped pan runs 2x Unity's per-axis rate. Correcting that rescales
+		// every water .vmat, so it stays a separate decision instead of being hidden inside this vector.
+		float2 vPan = float2( 1.0, -1.0 ) * ( g_flTime * g_flNormalPanSpeed );
 		float3 vN1 = DecodeNormal( g_tWaterNormal.Sample( g_sAniso, vBaseNormalUv + vPan ).xyz );
 		float3 vN2 = DecodeNormal( g_tWaterNormal.Sample( g_sAniso, vBaseNormalUv * 1.37 - vPan * 0.83 + float2( 0.37, 0.61 ) ).xyz );
 		float3 vNormalTs = normalize( float3( ( vN1.xy + vN2.xy ) * 0.5 * g_flNormalMapScaleFactor, 1.0 ) );

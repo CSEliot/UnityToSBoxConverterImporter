@@ -284,7 +284,7 @@ public static class ShaderGraphSubgraphInliner
 		var resultNodes = nodes.OrderBy( n => n.Id, StringComparer.Ordinal ).ToArray();
 		var byId = resultNodes.ToDictionary( n => n.Id, StringComparer.Ordinal );
 		var blocks = blockIds.Where( byId.ContainsKey ).Select( id => byId[id] ).ToArray();
-		return new SubgraphInlineResult( new GraphModel( properties.ToArray(), resultNodes, edges.ToArray(), blocks ), inlined );
+		return new SubgraphInlineResult( new GraphModel( properties.ToArray(), resultNodes, edges.ToArray(), blocks, model.RenderFace ), inlined );
 	}
 
 	static void ReplaceProperty( List<GraphProperty> properties, string id, GraphProperty replacement )

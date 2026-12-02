@@ -32,6 +32,10 @@ public sealed class ShaderGraphManifest
 	{
 		foreach ( var property in properties ?? Array.Empty<GraphProperty>() )
 		{
+			// A Unity script global is a lookup into a channel some C# writes, not a material value.
+			// Emitting it would mint one material parameter per graph and, for _WindDirection, a
+			// g_vWindDirection that shadows the engine's own per-view wind uniform.
+			if ( ShaderGraphPipelineGlobals.IsScriptGlobal( property.Reference ) ) continue;
 			var parameter = Create( property, parameters.Count );
 			parameters.Add( parameter );
 			byPropertyId.TryAdd( property.Id, parameter );
@@ -115,7 +119,10 @@ public sealed class ShaderGraphManifest
 			var channelSuffix = normalMap ? "_normal" : "_color";
 			var defaultColor = normalMap ? "Default3( 0.5, 0.5, 1.0 )" : "Default3( 1.0, 1.0, 1.0 )";
 			var create = $"CreateInputTexture2D( {textureName}, {sampling}, 8, \"{mipMode}\", \"{channelSuffix}\", \"{group}\", {defaultColor} );";
-			var declaration = $"Texture2D {name} < Channel( RGB, Box( {textureName} ), {sampling} ); OutputFormat( BC7 ); SrgbRead( {( normalMap ? "false" : "true" )} ); >;";
+			// A colour texture must declare its alpha channel: graphs read texture .w as opacity and
+			// clip against it, and Channel( RGB ) leaves .w at 0, which discards every alpha-tested pixel.
+			var channels = normalMap ? "RGB" : "RGBA";
+			var declaration = $"Texture2D {name} < Channel( {channels}, Box( {textureName} ), {sampling} ); OutputFormat( BC7 ); SrgbRead( {( normalMap ? "false" : "true" )} ); >;";
 			return new( name, type, uiType, group, Array.Empty<double>(), true, SamplerName, create + "\n	" + declaration );
 		}
 

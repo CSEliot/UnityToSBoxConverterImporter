@@ -73,7 +73,7 @@
     "DefaultComponents": [],
     "IsTexture": true,
     "SamplerName": "g_sAniso",
-    "Declaration": "CreateInputTexture2D( TextureS2Map, Srgb, 8, \u0022\u0022, \u0022_color\u0022, \u0022ShaderGraph,60\u0022, Default3( 1.0, 1.0, 1.0 ) );\n\tTexture2D g_tS2Map \u003C Channel( RGB, Box( TextureS2Map ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); \u003E;"
+    "Declaration": "CreateInputTexture2D( TextureS2Map, Srgb, 8, \u0022\u0022, \u0022_color\u0022, \u0022ShaderGraph,60\u0022, Default3( 1.0, 1.0, 1.0 ) );\n\tTexture2D g_tS2Map \u003C Channel( RGBA, Box( TextureS2Map ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); \u003E;"
   },
   {
     "Name": "g_flS2Strength",

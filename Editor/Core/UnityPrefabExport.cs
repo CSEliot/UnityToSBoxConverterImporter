@@ -1579,9 +1579,13 @@ internal static class UnityPrefabExport
 					list.Add( renderer );
 				}
 				if ( component.Type == "95" ) Result.Information.Add( $"{name}: Animator not converted; s&box animates a SkinnedModelRenderer through an animation graph or sequences." );
-				// Unity bakes MeshCollider shapes into separate assets; the generated model carries the
+				// Unity bakes MeshCollider shapes into separate assets; when m_Mesh names the FBX
+				// sub-mesh the renderer's model was generated from, the generated model carries the
 				// equivalent hull, so the collider points at the same model. Several Unity colliders
 				// (e.g. one per baked convex piece) all become that one hull, so only the first is kept.
+				// When m_Mesh instead names a separate collision-only FBX (CollisionOnly, no VMDL) no
+				// model exists for it and the collider is skipped below: that is a real physics gap,
+				// not a duplicate of a hull the model already has.
 				// A MeshCollider that names a different built-in shape than the renderer would collide with the
 				// wrong mesh, so it is left out rather than pointed at the renderer's model.
 				if ( component.Type == "64" && primitive != null

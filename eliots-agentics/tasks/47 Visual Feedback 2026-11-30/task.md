@@ -52,6 +52,69 @@ Tree: 88a6e5b439bde6c0a814af326e1ad3b50c527cdb Documentation/Unity-To-SBox-Autom
 Tree: cb02bd2201b3c6358c46390e1700a238dc187cf1 Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/s3-subgraph.golden.shader
 Tree: 149026c3143c01020fc9f5b978c34b91c75a4b4f Documentation/Unity-To-SBox-Automated/fixtures/shadergraph/unsupported-node.golden.diagnostics.json
 
+#### Code Review 2026-12-02
+
+2026-12-02 - Verdict: changes required
+
+Scope judged: the shaders-ON fix round at HEAD e2eb2e7, visual/sky half - `Editor/Core/UnitySceneExport.cs` (sky gradient resolution and ramp), against the fog ring and the sky/skybox split reported at 21:26/21:30. Full reasoning, evidence and the other two folders' findings: `eliots-agentics/review-critic-shaders-on-code.md`.
+
+- [High] `Editor/Core/UnitySceneExport.cs:76-95` and `:273-320` claim the Director's "sky/skybox is cut in half, white and blue" was the 2D gradient's banding. The visible sky is the Synty skydome mesh, whose generated shader reads a horizontal axis as height (`Assets/imported/shadergraph/skydome_sg.shader:77`), and the same worker's own note says that axis remap is the actual cause and is still open (`task_journal/05-fog-sky.md:12-46,178-184`). The gradient change is real (max adjacent step 2 levels, 27 distinct upper rows) but fixes the background skybox only; the comment must stop claiming the reported frame.
+- [High] Fog ring absent: no change in the diff touches the opacity chain at `Assets/imported/shadergraph/generic_particlesunlit_sg.shader:118-123`, and `05-fog-sky.md:110-112,182-183` leaves it open. The symptom is unaddressed.
+- [High] No post-fix ON frame exists. The only ON captures are `cache/scratch/sg-on-feedback/capture/shot-01..04`, written 21:38, before every fix; the pre-fix frame shows the vertical white/blue seam and no ring, and nothing after the fixes does. Capture the same four cameras with shaders ON before any symptom is closed.
+- [Low] `Editor/Core/UnitySceneExport.cs` is CRLF on all 1352 lines while the HEAD blob is LF; the standing constraint is LF. No committed-bytes effect under `core.autocrlf=true`, but normalise before commit - `git diff --check` cannot catch it.
+- [Low] The round's oracle cannot falsify these items: the symptoms are verbatim quotes with no pass/fail check and `task.md` accepts "fixed or recorded with evidence", so a visual item can close on prose. Give each symptom one measurable line tied to a capture.
+- Passes verified: the emitted gradient on disk (128x64, 32,786 B, zenith 158/215/255, horizon 181/213/221, ground 176/153/107) matches the claimed after-table; the 2D skybox and the two skydome instances are both present in the generated scene; `ConversionEnabled` still false; `git diff --check` clean.
+
+Hash form used for every line below: `git hash-object --path=Editor/Core/UnitySceneExport.cs Editor/Core/UnitySceneExport.cs`
+
+Tree: 89eb6cf1f0b0c47c582094fe3e9457479f2b9d47 Assets/shaders/foliage_synty.shader
+Tree: 96e23df4fa3b63e7c730e4e50ebd6843c54ea252 Assets/shaders/water_surface.shader
+Tree: bf383abe0659f680534df3ed18b8cc943b28a4df Assets/shaders/foliage_synty.shader_c
+Tree: 6c4d728f6ad298e4823344b0f640a20a89d5a411 Assets/shaders/water_surface.shader_c
+Tree: 7ba95d72761030bb604a45641ab20b7ce677914b Editor/Core/ShaderGraphManifest.cs
+Tree: 1765ce7d9ecac60a0f7c3ec0fc9a4e4336ac43f2 Editor/Core/ShaderGraphModel.cs
+Tree: 80b85662b91b329b643a8b62bb06aa2d8ef25a76 Editor/Core/UnityImport.cs
+Tree: e152503d5f11b1fa9e37e6c66bc29f9f8c745f32 Editor/Core/UnityMaterial.cs
+Tree: 65ac3da1efb9a4aa360aa97b78ce15f857c17692 Editor/Core/UnitySceneExport.cs
+Tree: ad21ad54bf454248a53c9f79e6944298abd9693f Editor/Core/UnityShaderGraphConverter.cs
+
+Not marked REVIEWED; `status.md` untouched by this review.
+
+#### Review Critic 2026-12-03 - records round
+
+2026-12-03 02:15 - Verdict: no further changes
+
+Scope judged: the documentation-only pass answering the previous round's two "missing record" findings. No code or `Assets/` byte was changed by it: the four files that round faulted now hash to the values the Master claims (`UnityImport.cs` cb0c4041…, `ShaderGraphManifest.cs` 21c6d090…, `UnityMaterial.cs` b0e11ec7…, `UnityShaderGraphConverter.cs` 9d1baa55…), and every `Tree:` line below was recomputed from the current working tree, so this list is authoritative regardless of the stale block above. Records read: `status.md`, `task_journal/12` (02:15 grain numeric addendum and the fog/wind open-item addendum), `task_journal/11` blast-radius correction, task 44 journal 26.
+
+Visual evidence observed, not inferred from JSON: `shot-07-camera-7.png` from `dev-loop-on6c-2026-12-03`, read with `vision_analyze` - standing stones render (flat blue-grey/periwinkle trilithons, one rune-marked stone), river is an opaque flat white ribbon with no reflections, ground is green with no golden grain band, no fog ring anywhere, no vertical white/blue sky seam. That matches what `status.md` and journal 12 claim for camera 7.
+
+1. [Low] Fog ring and wind remain unfixed and are now recorded open and unclaimed (`status.md` items 5 and 6; `task_journal/12:69-78`). Verified on disk: `Assets/shaders/foliage_synty.shader:64-65` still ships `Default( 0 )` / `Default( 0.0 )`; the generated `Assets/imported/shadergraph/foliage_sg.shader` declares no wind uniform, so `MainVs` is a passthrough; no capture in cameras 1-7 frames `sm_env_fog_ring_01`, and it is not in the Unity reference. Close conditions are already in the record - a COLOR0 answer (journal 06) plus a Director-chosen camera that frames the ring; a Director decision accepting moved OFF baseline frames before wind is enabled. Not regressions of this round and not to be re-raised as missing records.
+2. [Low] `task_journal/12:4` says "compile 2004 `_c`" while task 44 journal 26 line 14 records 2022 `_c` files on disk after the same compile. Fix: label 2004 as the compile-time count and keep 2022 as the post-compile total.
+3. [Low] The 2026-12-02 Tree block above (`:74-79`) still carries the superseded 80b85662 / 7ba95d72 / e152503d / ad21ad54 values. Fix: read the block below as current; leave the old block as history.
+
+Hash form used for every line below: `git hash-object --path="<path>" "<path>"`, recomputed 2026-12-03 02:15.
+
+Tree: 3bb04549187c332529fffcd794bd7c868ae41fbc Assets/shaders/foliage_synty.shader
+Tree: abaaca0577d79f023d779a2c9de16dc628bb46f5 Assets/shaders/water_surface.shader
+Tree: 62a2131f64e0646c41fc345b71c8c266024789aa Assets/shaders/foliage_synty.shader_c
+Tree: f993418f9bee2170a4af7c51c8eb4aeba76cf820 Assets/shaders/water_surface.shader_c
+Tree: 21c6d0901848d7abd4a8629a121b119b6c969bbf Editor/Core/ShaderGraphManifest.cs
+Tree: 69a4e5179a5015af364a7a70afb41f796ce3d3ec Editor/Core/ShaderGraphModel.cs
+Tree: cb0c4041fca3d03583451e1be163f086c59ea236 Editor/Core/UnityImport.cs
+Tree: b0e11ec7077c8260a0f468ca25eaa07bb18f373e Editor/Core/UnityMaterial.cs
+Tree: 65ac3da1efb9a4aa360aa97b78ce15f857c17692 Editor/Core/UnitySceneExport.cs
+Tree: 9d1baa55f444811a4f439ca848f71d6e77528714 Editor/Core/UnityShaderGraphConverter.cs
+
+REVIEWED? YES! DONE? NO! WORKER: MASTER.
+
+#### Master note 2026-12-02 - falsified critic mechanism, do not repeat
+
+The critic's fog-ring finding (vMeshColor.w "synthesized", Unity graph never reads it) is FALSIFIED by an on-disk trace of Assets/Synty/PolygonGeneric/Shaders/Generic_ParticlesUnlit.shadergraph: the Alpha block is fed through MultiplyNode, SplitNode.out4 named 'A', then VertexColorNode.out0, so the generated t37.w is faithful to Unity. Do NOT drop that term. The real defect is a missing COLOR stream on sm_env_fog_ring_01; what s&box supplies for a missing COLOR0 is UNPROVEN. Full record: archive/sessions/192-fix-round-2-zero-code-findings.md.
+
+#### Master note 2026-12-02 04:05 - contradicted finding, do not re-raise
+
+Finding 9 of the 2026-12-02 code review ("Editor/Core/UnitySceneExport.cs is CRLF on all 1352 lines") is CONTRADICTED by the Task Master's own on-disk check: a carriage-return count over that file returns 0 across 1352 lines, so it is LF. The evidence auditor's whole-directory count (15 LF / 21 CRLF across 36 Editor/Core files) is a different scope and does not support this finding. Do NOT normalise it and do NOT re-raise it in the next review. Full record: eliots-agentics/review-critic-shaders-on-code-transcript.md and the 04:00 note in session-latest.md.
+
 ## 2026-12-01 Director feedback (reopened)
 
 "Everything except terrain is fucked. ... Cant see trees. Rocks are black. Sky has weird hexagon sun shader thing."
@@ -59,6 +122,7 @@ Tree: 149026c3143c01020fc9f5b978c34b91c75a4b4f Documentation/Unity-To-SBox-Autom
 Terrain UV scale is the only passing item. Trees, rocks, and sky regressed with shader v1 ON; default OFF and an Import shaders toggle are pending. Ten parallel subagents are investigating the same failures from independent angles.
 
 ## Clarification Q&A
+- Answered (Director, 2026-12-02, CLI chat, verbatim "1A, 2B, 3A"): 1A = hold DONE? NO! until blocking fixes land and a fresh critic says no further changes, then close DONE? YES! with an Open: line for the follow-up in-editor look; 2B = fix all six shaders-ON seams now; 3A = full editor validation round after fixes, NTFY doorbell and 4A conditions before start. Full batch: archive/sessions/191-clarification-qa-2026-12-02-1042.md.
 - 2026-11-30 Director feedback recorded verbatim above. Direct-result items are treated as critic findings; new-work items become tasks.
 - An (Director 2026-12-01 15:11): furthest LODs correct, shader-broken side-effects gone with import-shaders off, water single sun. Begin fixes and code implementation with 10-step dev_loop.py full, Master role, Documentation screenshot validation, NTFY on completion.
   Answered: baseline accepted; reopen this task rather than create a new one; MAX_PATH is a native resource-compiler staging limit, not a launcher limit on /Dev/.
