@@ -1,0 +1,5 @@
+## 2026-12-03 00:45 - correction for the rollover-3 successor: on6b is STILL ALIVE; do not start another full run
+- `dev-loop-on6b-2026-12-03` is NOT dead: python pid 4900 (wrapper bash 4880) is at step_compile, editor pid 50868 launched 00:44:20 and compiling. Out-dir: `C:/Users/Eliot/AppData/Local/hermes/profiles/hermes-sbox/cache/scratch/dev-loop-on6b-2026-12-03`. This is the ONLY live full run.
+- DO NOT run `dev_loop.py full` now: `step_reconcile` stops every editor for the project, which would kill that compile and repeat the race. Wait for on6b to finish (compile, restart, 7 captures), then read cameras 5/6 from its out-dir.
+- `dev-loop-on6-2026-12-02` (the "run 6" of the 01:00/01:30 notes) is BELIEVED DEAD: it aborted at `asset_compile` after on6b stopped its editor and moved `Assets/imported`; its out-dir keeps its complete import report and `backup-imported`. Do not reuse its captures (there are none past that abort).
+- spawn-1 (`local-c97cd2...`) was NOT killed: it archived the 2026-12-02 session notes to `archive/sessions/205-213` (one deduped against 195) and is exiting now. It made no code, task-folder, git-index or commit change.
