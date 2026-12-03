@@ -750,6 +750,9 @@ internal static class UnityPrefabExport
 		public Func<string, UnityMaterial> ConvertedMaterialFor { get; init; }
 		/// <summary>Companion *.water.vmat path (shaders/water.shader) by Unity .mat asset GUID; null for non-water materials.</summary>
 		public Func<string, string> WaterMaterialFor { get; init; }
+		/// <summary>True when this run emitted a generated component for the Unity script GUID, so an
+		/// attach site may bind it. False means no type exists and the block must stay a report line.</summary>
+		public Func<string, bool> CodePorted { get; init; }
 	}
 
 	/// <summary>+1/-1 per Unity axis: the mirror a subtree still owes. Identity when no component is negative.</summary>
@@ -848,6 +851,11 @@ internal static class UnityPrefabExport
 		/// <summary>UniversalAdditionalCameraData / UniversalAdditionalLightData by GameObject fileID.</summary>
 		public readonly Dictionary<long, Block> UrpCameras = new();
 		public readonly Dictionary<long, Block> UrpLights = new();
+		/// <summary>
+		/// Type-114 blocks whose m_Script names a ported script, by GameObject fileID. These become
+		/// generated components; a block naming a script with no port stays a report line.
+		/// </summary>
+		public readonly Dictionary<long, List<Block>> ScriptComponents = new();
 
 		/// <summary>Every candidate MonoBehaviour is checked for kind, guid, enabled state and class before one wins.
 		/// When several eligible siblings share one GameObject the LOWEST block id wins (explicit OrderBy before
@@ -933,6 +941,13 @@ internal static class UnityPrefabExport
 			HdLights = HdComponents( HdrpComponentKind.Light );
 			HdCameras = HdComponents( HdrpComponentKind.Camera );
 			HdProbes = HdComponents( HdrpComponentKind.ReflectionProbe );
+			foreach ( var script in Blocks.Where( b => !b.Stripped && b.Type == "114"
+				&& Context.CodePorted?.Invoke( GuidOf( Field( b.Body, "m_Script" ) ) ) == true ) )
+			{
+				var scriptOwner = IdOf( Field( script.Body, "m_GameObject" ) );
+				if ( !ScriptComponents.TryGetValue( scriptOwner, out var owned ) ) ScriptComponents[scriptOwner] = owned = new();
+				owned.Add( script );
+			}
 			UrpScene = UnityVolume.ScenePipeline( Blocks ) == UnityPipeline.Urp;
 			if ( UrpScene )
 			{
@@ -1375,9 +1390,11 @@ internal static class UnityPrefabExport
 			var other = Blocks.Where( b => !b.Stripped && b.Type is not ("1" or "4" or "224" or "1001" or "64" or "65" or "135" or "136" or "114") )
 				.GroupBy( b => ComponentName( b.Type ) ).OrderBy( g => g.Key, StringComparer.Ordinal ).Select( g => $"{g.Count()} {g.Key}" ).ToArray();
 			if ( other.Length > 0 ) Result.Information.Add( $"{root.Name}: components on the model that s&box has no counterpart for were not converted: {string.Join( ", ", other )}." );
-			// Scripts cannot be converted, and nothing on the wrapper may be dropped without a line in the report.
-			var scripts = Blocks.Count( b => !b.Stripped && b.Type == "114" );
-			if ( scripts > 0 ) Result.Information.Add( $"{root.Name}: {scripts} MonoBehaviour (script) component(s) attached to the model are not converted." );
+			// A script with no port cannot be converted, and nothing on the wrapper may be dropped
+			// without a line in the report. A ported script already became a generated component.
+			var scripts = Blocks.Count( b => !b.Stripped && b.Type == "114"
+				&& Context.CodePorted?.Invoke( GuidOf( Field( b.Body, "m_Script" ) ) ) != true );
+			if ( scripts > 0 ) Result.Information.Add( $"{root.Name}: {scripts} MonoBehaviour (script) component(s) attached to the model have no port and are not converted." );
 			var addedComponents = Regex.Matches( Section( Wrapper.Body, "m_AddedComponents" ), @"(?m)^\s*-\s" ).Count;
 			if ( addedComponents > 0 ) Result.Information.Add( $"{root.Name}: m_AddedComponents lists {addedComponents} component(s) added to the model; they are not converted." );
 			return node;
@@ -1651,6 +1668,22 @@ internal static class UnityPrefabExport
 						["TerrainSize"] = terrain.TerrainSize
 					} ) );
 				}
+			}
+			// Ported scripts become generated components on the object the Unity MonoBehaviour sat on.
+			// Identity is the block's own id under this file's key, exactly like every other component.
+			foreach ( var script in ScriptComponents.GetValueOrDefault( objectId ) ?? new List<Block>() )
+			{
+				var port = UnityScriptPort.Resolve( GuidOf( Field( script.Body, "m_Script" ) ) );
+				if ( port == null ) continue;
+				if ( !UnityScriptPort.IdentityMatches( script.Body, port ) )
+				{
+					Result.Warnings.Add( $"{name}: m_EditorClassIdentifier disagrees with {port.ClassName} (script {port.Guid}); the component was not emitted." );
+					continue;
+				}
+				var ported = UnityScriptPort.Component( StableGuid( $"{Key}:{script.Id}" ), script.Body, port,
+					Scalar( script.Body, "m_Enabled" ) != "0", gameObjectId => StableGuid( $"{Key}:{gameObjectId}" ).ToString(), out var unmapped );
+				list.Add( ported );
+				foreach ( var missing in unmapped ) Result.Warnings.Add( $"{name}: {port.ClassName}: {missing}; that slot is left empty." );
 			}
 			if ( tags.Count > 0 ) node["Tags"] = string.Join( ",", tags );
 			foreach ( var (renderer, skinnedModel, skinnedMesh) in skinned.Components.GetValueOrDefault( objectId ) ?? new List<(JsonObject, UnityAsset, string)>() )

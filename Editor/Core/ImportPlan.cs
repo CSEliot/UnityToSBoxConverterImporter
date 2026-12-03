@@ -15,8 +15,12 @@ public sealed record PlannedAsset( UnityAsset Asset, bool Explicit, ImportDepend
 	public bool Scene { get; init; }
 	/// <summary>Unity binary TerrainData converted to an s&amp;box TerrainStorage resource.</summary>
 	public bool Terrain { get; init; }
+	/// <summary>Unity script emitted as a generated component under Code/imported (task 49).</summary>
+	public bool Code { get; init; }
 	public string OutputLabel => Asset.Kind switch
 	{
+		UnityAssetKind.Code => Code ? "Script → CODE" : "Script source",
+		UnityAssetKind.CodeSupport => "Script support",
 		UnityAssetKind.Scene => Scene ? "Scene → SCENE" : "Scene source",
 		UnityAssetKind.Terrain => Terrain ? "Terrain → TERRAIN" : "Terrain source",
 		UnityAssetKind.Model => Asset.ModelInfo.CollisionOnly ? "Collision source (FBX)" : Vmdl ? Asset.ModelInfo.Skinned ? "Skinned model → VMDL" : "Model → VMDL" : "Model source",
@@ -137,6 +141,7 @@ public sealed class ImportCatalog
 					if ( dependency.Kind == UnityAssetKind.Model && !dependency.ModelInfo.CollisionOnly ) Link( asset, dependency, "Prefab mesh" );
 					if ( dependency.Kind == UnityAssetKind.Prefab ) Link( asset, dependency, "Nested prefab" );
 					if ( dependency.Kind == UnityAssetKind.Material ) Link( asset, dependency, "Prefab material" );
+					if ( dependency.Kind is UnityAssetKind.Code or UnityAssetKind.CodeSupport ) Link( asset, dependency, "Prefab script" );
 				}
 		}
 		// A converted scene needs the prefabs it places, the meshes its own objects render and the materials its overrides assign.
@@ -155,6 +160,7 @@ public sealed class ImportCatalog
 					if ( dependency.Kind == UnityAssetKind.Prefab ) Link( asset, dependency, "Scene prefab instance" );
 					if ( dependency.Kind == UnityAssetKind.Material && !guid.Equals( skybox, StringComparison.OrdinalIgnoreCase ) ) Link( asset, dependency, "Scene material override" );
 					if ( dependency.Kind == UnityAssetKind.Terrain ) Link( asset, dependency, "Scene terrain data" );
+					if ( dependency.Kind is UnityAssetKind.Code or UnityAssetKind.CodeSupport ) Link( asset, dependency, "Scene script" );
 				}
 		}
 		foreach ( var asset in archive.Assets.Where( a => a.Kind == UnityAssetKind.Terrain ) )
@@ -180,12 +186,21 @@ public sealed class ImportCatalog
 			{
 				// Material and texture dependencies follow the Materials option; a prefab or scene always needs its meshes and prefabs.
 				if ( !options.Materials && parent.Kind is not (UnityAssetKind.Prefab or UnityAssetKind.Scene) ) continue;
+				// A script dependency is only pulled in when code import is on; otherwise .cs files would
+				// be copied verbatim into Assets/imported and never compile.
+				if ( !options.Code && child.Asset.Kind is UnityAssetKind.Code or UnityAssetKind.CodeSupport ) continue;
 				if ( !requiredBy.TryGetValue( child.Asset, out var parents ) ) requiredBy[child.Asset] = parents = new();
 				parents.Add( new( parent, child.Reason ) );
 				if ( included.Add( child.Asset ) ) queue.Enqueue( child.Asset );
 			}
 		}
-		var entries = included.OrderBy( a => a.Kind == UnityAssetKind.Model ? 1 : 0 ).ThenBy( a => a.Path, StringComparer.OrdinalIgnoreCase ).Select( a =>
+		// Code goes first: a prefab or scene binds to a ported component, and the port's file has to be
+		// in the plan before anything can reference its type.
+		static int Rank( UnityAsset asset ) => asset.Kind switch
+		{
+			UnityAssetKind.Code => 0, UnityAssetKind.CodeSupport => 1, UnityAssetKind.Model => 3, _ => 2
+		};
+		var entries = included.OrderBy( Rank ).ThenBy( a => a.Path, StringComparer.OrdinalIgnoreCase ).Select( a =>
 		{
 			var parents = requiredBy.GetValueOrDefault( a )?.ToArray() ?? Array.Empty<ImportDependency>();
 			var terrain = a.Path.EndsWith( ".terrainlayer", StringComparison.OrdinalIgnoreCase );
@@ -197,7 +212,7 @@ public sealed class ImportCatalog
 				// always get one; no option widens this to other materials.
 				a.Kind == UnityAssetKind.Material && terrain,
 				a.Kind == UnityAssetKind.Model && options.Vmdl && !a.ModelInfo.CollisionOnly )
-			{ Prefab = a.Kind == UnityAssetKind.Prefab && options.Vmdl, Scene = a.Kind == UnityAssetKind.Scene && options.Vmdl && options.Scenes, Terrain = a.Kind == UnityAssetKind.Terrain && options.Vmdl && options.Scenes };
+			{ Prefab = a.Kind == UnityAssetKind.Prefab && options.Vmdl, Scene = a.Kind == UnityAssetKind.Scene && options.Vmdl && options.Scenes, Terrain = a.Kind == UnityAssetKind.Terrain && options.Vmdl && options.Scenes, Code = a.Kind == UnityAssetKind.Code && options.Code };
 		} ).ToArray();
 		return new( archive, options, entries, entries.Where( a => a.Vmat || a.Tmat || (a.Vmdl || a.Prefab || a.Scene || a.Terrain) && options.Materials )
 			.Where( a => issues.ContainsKey( a.Asset ) ).SelectMany( a => issues[a.Asset] ).Distinct().ToArray() );

@@ -788,6 +788,8 @@ internal static class UnitySceneExport
 
 		// 7. What the scene's own objects carry that has no conversion.
 		var unconverted = new Dictionary<string, List<string>>();
+		// Ported scripts that became real components, counted per generated type for one report line.
+		var portedScripts = new Dictionary<string, int>( StringComparer.Ordinal );
 		foreach ( var block in c.Blocks )
 		{
 			if ( block.Stripped || block.Type is "1" or "4" or "224" or "1001" or "29" or "104" or "157" or "196" or "1660057539" || Convertible( block.Type ) ) continue;
@@ -801,6 +803,12 @@ internal static class UnitySceneExport
 			if ( pipeline == UnityPipeline.Urp && GuidOf( Field( block.Body, "m_Script" ) ).Equals( UnityUrp.VolumeScriptGuid, StringComparison.OrdinalIgnoreCase ) ) continue;
 			if ( block.Type == "114" && UnityHdrp.Component( GuidOf( Field( block.Body, "m_Script" ) ) )?.Kind is HdrpComponentKind.Volume or HdrpComponentKind.StaticLightingSky or HdrpComponentKind.Light or HdrpComponentKind.Camera or HdrpComponentKind.PlanarReflectionProbe or HdrpComponentKind.DecalProjector or HdrpComponentKind.ReflectionProbe ) continue;
 			if ( c.ById.GetValueOrDefault( IdOf( Field( block.Body, "m_GameObject" ) ) ) is not { Type: "1", Stripped: false } go ) continue;
+			// A ported script became a real component on the object, so it is not an unconverted block.
+			if ( block.Type == "114" && UnityScriptPort.Resolve( GuidOf( Field( block.Body, "m_Script" ) ) ) is { } port && c.Context.CodePorted?.Invoke( port.Guid ) == true )
+			{
+				portedScripts[port.EmittedType] = portedScripts.GetValueOrDefault( port.EmittedType ) + 1;
+				continue;
+			}
 			var name = TypeName( block.Type, block.Body );
 			if ( !unconverted.TryGetValue( name, out var owners ) ) unconverted[name] = owners = new();
 			owners.Add( Scalar( go.Body, "m_Name" ) );
@@ -811,6 +819,9 @@ internal static class UnitySceneExport
 			result.Information.Add( $"{owners.Count} {type} component(s) on scene objects not converted ({string.Join( ", ", names.Take( 5 ) )}{(names.Length > 5 ? ", …" : "")})." );
 		}
 		result.Information.Add( "Lightmaps, light probes, the navigation mesh and occlusion culling data are not converted." );
+		if ( portedScripts.Count > 0 )
+			result.Information.Add( $"{portedScripts.Values.Sum()} ported script component(s) are generated components on scene objects: " +
+				string.Join( ", ", portedScripts.OrderBy( p => p.Key, StringComparer.Ordinal ).Select( p => $"{p.Key} x{p.Value}" ) ) + "." );
 		// Reflection probes do convert; planar probes, decal projectors and light-layer masks do not, and are
 		// named once per scene with their counts rather than turned into a component s&box does not have.
 		UnityHdrpProbes.Report( c.Blocks, byGuid, result.Information );
@@ -1049,7 +1060,7 @@ internal static class UnitySceneExport
 	/// </summary>
 	static string TypeName( string type, string body = null ) => type switch
 	{
-		"114" => (body == null ? null : UnityHdrp.ComponentName( GuidOf( Field( body, "m_Script" ) ) )) ?? "MonoBehaviour (script)", "124" => "Behaviour (flare layer)", "215" => "ReflectionProbe", "82" => "AudioSource",
+		"114" => (body == null ? null : ScriptName( body )) ?? "MonoBehaviour (script)", "124" => "Behaviour (flare layer)", "215" => "ReflectionProbe", "82" => "AudioSource",
 		"198" => "ParticleSystem", "199" => "ParticleSystemRenderer", "223" => "Canvas", "54" => "Rigidbody", "111" => "Animation",
 		"218" => "Terrain", "154" => "TerrainCollider", "212" => "SpriteRenderer", "102" => "TextMesh", "120" => "LineRenderer",
 		"96" => "TrailRenderer", "146" => "WheelCollider", "143" => "CharacterController", "258" => "LightProbeGroup", "89" => "Cubemap",
@@ -1058,6 +1069,14 @@ internal static class UnitySceneExport
 	};
 
 	// ---- components ----------------------------------------------------------------------------------------------
+
+	/// <summary>The script a MonoBehaviour names: the ported generated type when one exists, else the known
+	/// pipeline component name. Readability only; the component itself is emitted by the converter.</summary>
+	static string ScriptName( string body )
+	{
+		var guid = GuidOf( Field( body, "m_Script" ) );
+		return UnityScriptPort.Resolve( guid )?.EmittedType ?? UnityHdrp.ComponentName( guid );
+	}
 
 	/// <summary>
 	/// Current engine component versions, from Sandbox.Engine/Scene/Components (Light.cs:18, Fog.cs:34,

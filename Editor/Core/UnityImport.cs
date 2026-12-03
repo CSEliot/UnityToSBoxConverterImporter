@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -14,9 +15,13 @@ public record ImportOptions( bool Materials, bool Models, bool Vmat, bool Vmdl )
 	public bool Automatic { get; init; }
 	/// <summary>Convert Unity scenes (.unity) to s&amp;box scenes after their prefabs, models and materials.</summary>
 	public bool Scenes { get; init; }
+	/// <summary>Port the runtime scripts a prefab or scene attaches, when a hand-authored template covers them.</summary>
+	public bool Code { get; init; }
+	/// <summary>Source folders whose scripts are never part of an import (Unity's default tutorial assets).</summary>
+	public string[] CodeExcludedFolders { get; init; } = { "Assets/TutorialInfo/" };
 	// TMAT is terrain-only output (see ImportPlan): the Auto options never request it for other materials,
 	// so a bare import cannot write a .tmat beside every .vmat.
-	public static ImportOptions Auto( bool scenes = false ) => new( true, true, true, true ) { Automatic = true, Scenes = scenes };
+	public static ImportOptions Auto( bool scenes = false, bool code = false ) => new( true, true, true, true ) { Automatic = true, Scenes = scenes, Code = code };
 }
 public record ImportIssue( string Asset, string Code, string Message )
 {
@@ -30,6 +35,10 @@ public record ImportResult( string Directory, int AssetCount, int ConvertedCount
 	public void ExportReport( string path ) => File.WriteAllText( path, ReportJson );
 	public string[] ChangedFiles { get; init; } = Array.Empty<string>();
 	public string[] Information { get; init; } = Array.Empty<string>();
+	/// <summary>Absolute staged paths (.iup) of generated code files, which land under the project's Code/ root.</summary>
+	public string[] CodeFiles { get; init; } = Array.Empty<string>();
+	/// <summary>Absolute destination files a later commit must delete (manifest orphans with an unchanged hash).</summary>
+	public string[] CodeDeletes { get; init; } = Array.Empty<string>();
 }
 /// <summary>A staged PNG that needs in-place POT resizing; Path names the staged .iup file.</summary>
 public sealed record NpotTextureRequest( string Path, int Width, int Height );
@@ -217,6 +226,7 @@ public static class UnityImport
 		UnityAssetKind.Material or UnityAssetKind.Texture => options.Materials,
 		UnityAssetKind.Model or UnityAssetKind.ModelSupport or UnityAssetKind.Prefab => options.Models,
 		UnityAssetKind.Scene or UnityAssetKind.Terrain => options.Models && options.Scenes,
+		UnityAssetKind.Code or UnityAssetKind.CodeSupport => options.Code,
 		_ => false
 	};
 
@@ -446,7 +456,7 @@ public static class UnityImport
 		return colon > 0 ? warning[..colon] : warning;
 	}
 
-	internal static ImportResult PrepareFiles( ImportPlan plan, string stageDirectory, string destination,
+	internal static ImportResult PrepareFiles( ImportPlan plan, string stageDirectory, string destination, string codeDestination,
 		IProgress<ImportProgress> progress, CancellationToken cancel, ExtractTextureChannel extractChannel, ExtractTextureChannels extractChannels = null,
 		Action<IReadOnlyList<NpotTextureRequest>, CancellationToken> resizeNpot = null )
 	{
@@ -666,6 +676,154 @@ public static class UnityImport
 				files.Add( relative );
 				return full;
 			}
+
+			// ---- code import (task 49) -----------------------------------------------------------
+			// Scripts are ported from hand-authored templates, never translated. A script no template
+			// covers is reported and skipped, so no prefab or scene can bind a component whose type the
+			// generated assembly does not contain. Prefabs and scenes are converted after this block.
+			var codeRoot = codeDestination;
+			var codeFiles = new List<string>();
+			var codeDeletes = new List<string>();
+			var emittedGuids = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			var codeAssets = selected.Where( a => a.Kind == UnityAssetKind.Code )
+				.Select( a => UnityCode.Read( a, options.CodeExcludedFolders ) ).ToArray();
+			JsonObject codeConversions = null;
+			if ( codeAssets.Length > 0 )
+			{
+				var codeStage = Path.Combine( stage, "code" );
+				string CodeOutput( string relative )
+				{
+					var full = Path.GetFullPath( Path.Combine( codeStage, relative + ".iup" ) );
+					if ( !full.StartsWith( codeStage + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase ) ) throw new InvalidDataException( "Invalid code output path." );
+					Directory.CreateDirectory( Path.GetDirectoryName( full ) );
+					codeFiles.Add( full );
+					return full;
+				}
+				var manifestPath = codeRoot == null ? null : DiskPath( codeRoot, "imported/code-manifest.json" );
+				var previous = CodeManifest.Read( manifestPath );
+				// The .asmdef whose folder contains the script names its Unity assembly; default otherwise.
+				string AssemblyOf( UnityCode code )
+				{
+					var folder = code.Path[..(code.Path.LastIndexOf( '/' ) + 1)];
+					var asmdef = archive.Assets.Where( a => a.Kind == UnityAssetKind.CodeSupport && a.Path.EndsWith( ".asmdef", StringComparison.OrdinalIgnoreCase )
+						&& folder.StartsWith( a.Path[..(a.Path.LastIndexOf( '/' ) + 1)], StringComparison.OrdinalIgnoreCase ) )
+						.OrderByDescending( a => a.Path.Length ).FirstOrDefault();
+					return asmdef == null ? "Assembly-CSharp" : Path.GetFileNameWithoutExtension( asmdef.Path );
+				}
+				var scripts = new List<JsonObject>();
+				foreach ( var code in codeAssets.OrderBy( c => c.Guid, StringComparer.Ordinal ) )
+				{
+					cancel.ThrowIfCancellationRequested();
+					var port = UnityScriptPort.Resolve( code.Guid );
+					var status = UnityCode.Label( code.Role );
+					string file = null, sha = null;
+					if ( code.Role == UnityCodeRole.Runtime && port != null )
+					{
+						if ( codeRoot == null )
+							Issue( code.Path, "code-no-root", "this destination is not an s&box project (no .sbproj beside Assets with a Code folder); the script was not ported." );
+						else
+						{
+							file = port.OutputPath;
+							var destinationFile = DiskPath( codeRoot, file );
+							var content = UnityScriptPort.Render( port );
+							sha = ImportMergePlan.HashText( content );
+							var onDisk = ImportMergePlan.HashFile( destinationFile );
+							// A hand edit wins: the generated file belongs to the user once they change it.
+							var edited = onDisk != null && onDisk != sha && previous != null
+								&& previous.TryGetValue( code.Guid, out var known ) && onDisk != known.Sha256;
+							if ( edited ) Issue( code.Path, "code-hand-edited", $"{file} was edited by hand since the last import; it was kept and not overwritten." );
+							else
+							{
+								File.WriteAllText( CodeOutput( file ), content );
+								emittedGuids.Add( code.Guid );
+							}
+						}
+					}
+					else if ( code.Role == UnityCodeRole.Runtime )
+						Issue( code.Path, "code-no-port", $"script '{code.ClassName}' has no hand-authored s&box port; nothing was generated for it." );
+					else if ( code.Role == UnityCodeRole.Excluded )
+						Issue( code.Path, "code-excluded", "script is under an excluded folder; it is not part of the import." );
+					else if ( code.Role == UnityCodeRole.EditorOnly )
+						Issue( code.Path, "code-editor-only", $"script '{code.ClassName}' is editor-only (UnityEditor); it has no s&box counterpart." );
+					var ported = emittedGuids.Contains( code.Guid );
+					scripts.Add( new JsonObject
+					{
+						["Guid"] = code.Guid,
+						["Source"] = code.Path,
+						["Assembly"] = AssemblyOf( code ),
+						["Class"] = code.ClassName,
+						["Namespace"] = code.Namespace,
+						["Role"] = status,
+						["Status"] = ported ? "Ported" : status,
+						["EmittedType"] = ported ? port.EmittedType : null,
+						["File"] = ported ? file : null,
+						["Sha256"] = ported ? sha : null,
+					} );
+				}
+				// Orphan rule: a manifest entry whose source script is gone is deleted only while its
+				// generated file still has the manifest's hash. A hand-edited orphan is kept and named.
+				if ( codeRoot != null && previous != null )
+				{
+					foreach ( var orphan in previous.Values.Where( p => !codeAssets.Any( c => c.Guid.Equals( p.Guid, StringComparison.OrdinalIgnoreCase ) ) ) )
+					{
+						var path = DiskPath( codeRoot, orphan.File );
+						var hash = ImportMergePlan.HashFile( path );
+						if ( hash == null ) continue;
+						if ( hash == orphan.Sha256 ) codeDeletes.Add( path );
+						else
+						{
+							Issue( orphan.File, "code-hand-edited", "its source script is gone, but the generated file was edited by hand; it was kept." );
+							scripts.Add( new JsonObject { ["Guid"] = orphan.Guid, ["Source"] = null, ["Assembly"] = null, ["Class"] = null,
+								["Namespace"] = null, ["Role"] = "Orphan", ["Status"] = "HandEdited", ["EmittedType"] = null, ["File"] = orphan.File, ["Sha256"] = hash } );
+						}
+					}
+				}
+				// Every m_Script attach site in the files this run converts, so the report can say which
+				// blocks are ported and which name a script the archive does not contain.
+				var census = UnityScriptCensus.Count( selected.Where( a => a.Kind is UnityAssetKind.Prefab or UnityAssetKind.Scene ),
+					a => ReadText( a.Source, a.Kind == UnityAssetKind.Scene ? UnitySceneExport.TextLimit : 16 * 1024 * 1024 ) );
+				var references = new List<JsonObject>();
+				var externalGuids = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+				int portedBlocks = 0, externalBlocks = 0, unportedBlocks = 0;
+				foreach ( var (guid, blocks) in census.OrderBy( c => c.Key, StringComparer.Ordinal ) )
+				{
+					var ported = emittedGuids.Contains( guid );
+					var known = codeAssets.Any( c => c.Guid.Equals( guid, StringComparison.OrdinalIgnoreCase ) );
+					var resolution = ported ? "Ported" : known ? "NotPorted" : "External";
+					if ( ported ) portedBlocks += blocks;
+					else if ( known ) unportedBlocks += blocks;
+					else { externalBlocks += blocks; externalGuids.Add( guid ); }
+					references.Add( new JsonObject { ["Guid"] = guid, ["Blocks"] = blocks, ["Resolution"] = resolution } );
+				}
+				if ( codeRoot != null && (scripts.Count > 0 || emittedGuids.Count > 0) )
+				{
+					var manifest = new JsonObject
+					{
+						["Scripts"] = new JsonArray( scripts.OrderBy( s => s["Guid"]?.GetValue<string>() ?? "", StringComparer.Ordinal ).ToArray() ),
+						["References"] = new JsonArray( references.ToArray() ),
+					};
+					File.WriteAllText( CodeOutput( "imported/code-manifest.json" ),
+						manifest.ToJsonString( new JsonSerializerOptions { WriteIndented = true } ) + "\n" );
+				}
+				codeConversions = new JsonObject
+				{
+					["Found"] = codeAssets.Length,
+					["Runtime"] = codeAssets.Count( c => c.Role == UnityCodeRole.Runtime ),
+					["Ported"] = emittedGuids.Count,
+					["NotConvertible"] = codeAssets.Count( c => c.Role == UnityCodeRole.NotConvertible ),
+					["EditorOnly"] = codeAssets.Count( c => c.Role == UnityCodeRole.EditorOnly ),
+					["Excluded"] = codeAssets.Count( c => c.Role == UnityCodeRole.Excluded ),
+					["External"] = new JsonObject { ["Guids"] = externalGuids.Count, ["Blocks"] = externalBlocks },
+					["Blocks"] = new JsonObject { ["Ported"] = portedBlocks, ["NotPorted"] = unportedBlocks, ["External"] = externalBlocks },
+				};
+				information.Add( $"Code: {codeAssets.Length} script(s) found — {emittedGuids.Count} ported, " +
+					$"{codeAssets.Count( c => c.Role == UnityCodeRole.NotConvertible )} not convertible, {codeAssets.Count( c => c.Role == UnityCodeRole.EditorOnly )} editor-only, " +
+					$"{codeAssets.Count( c => c.Role == UnityCodeRole.Excluded )} excluded." );
+				if ( portedBlocks + unportedBlocks + externalBlocks > 0 )
+					information.Add( $"Code: {portedBlocks} script component block(s) bound to a generated type" +
+						(unportedBlocks > 0 ? $", {unportedBlocks} name a script with no port" : "") +
+						(externalBlocks > 0 ? $", {externalBlocks} name {externalGuids.Count} script(s) the archive does not contain (reported, not emitted)" : "") + "." );
+			}
 			for ( var i = 0; i < selected.Length; i++ )
 			{
 				cancel.ThrowIfCancellationRequested();
@@ -679,6 +837,8 @@ public static class UnityImport
 				// A Unity prefab is YAML under the name s&box uses for its own JSON prefabs, so only the
 				// converted prefab is written; copying the source would leave an unloadable .prefab.
 				if ( asset.Kind == UnityAssetKind.Prefab ) continue;
+				// A script is never copied: it is either ported above or reported and skipped.
+				if ( asset.Kind is UnityAssetKind.Code or UnityAssetKind.CodeSupport ) continue;
 				var copied = Output( asset.Path );
 				var isFbx = asset.Path.EndsWith( ".fbx", StringComparison.OrdinalIgnoreCase );
 				var isTga = asset.Path.EndsWith( ".tga", StringComparison.OrdinalIgnoreCase );
@@ -1314,7 +1474,7 @@ public static class UnityImport
 			context = new UnityPrefabExport.Context( byGuid, ( model, mesh ) => generatedModels.GetValueOrDefault( (model.Guid, mesh) ),
 				guid => prefabPaths.TryGetValue( guid, out var path ) ? DocumentPath( prefix + path ) : null, convertedPrefabs,
 				guid => materialPaths.TryGetValue( guid, out var path ) && outputs.Contains( path + ".vmat" ) ? DocumentPath( prefix + path + ".vmat" ) : null )
-			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor, TerrainFor = guid => convertedTerrains.GetValueOrDefault( guid ), ConvertedMaterialFor = guid => convertedMaterials.GetValueOrDefault( guid ), WaterMaterialFor = guid => waterMaterials.GetValueOrDefault( guid ) };
+			{ MirroredModelFor = MirroredModelFor, MirroredPrefabFor = MirroredPrefabFor, ModelPrefabFor = ModelPrefabFor, PrimitiveModelFor = PrimitiveModelFor, TerrainFor = guid => convertedTerrains.GetValueOrDefault( guid ), ConvertedMaterialFor = guid => convertedMaterials.GetValueOrDefault( guid ), WaterMaterialFor = guid => waterMaterials.GetValueOrDefault( guid ), CodePorted = guid => emittedGuids.Contains( guid ) };
 			foreach ( var asset in UnityPrefabExport.Order( plan.Assets.Where( a => a.Prefab ).Select( a => a.Asset ) ) )
 			{
 				cancel.ThrowIfCancellationRequested();
@@ -1496,8 +1656,10 @@ public static class UnityImport
 			// Task 48.1: grouped replacement-library decisions. Runs after every material converted, so
 			// the counts are complete; this is the on-disk audit trail for "which route won and why".
 			information.AddRange( UnityShaderHeuristic.Summarise( detectedMaterials ) );
-			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported );
-			if ( unsupported > 0 ) information.Add( $"{unsupported} unsupported files (such as scripts) were excluded." );
+			// A Unity script is not a copied asset, so the old "unsupported files (such as scripts)" line
+			// only counts what the importer genuinely cannot carry.
+			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported && !a.Path.EndsWith( ".cs", StringComparison.OrdinalIgnoreCase ) );
+			if ( unsupported > 0 ) information.Add( $"{(codeConversions == null ? "Scripts and " : "")}{unsupported} unsupported files were excluded." );
 			var scenesOff = options.Scenes ? 0 : archive.Assets.Count( a => a.Kind == UnityAssetKind.Scene );
 			if ( scenesOff > 0 ) information.Add( $"{scenesOff} Unity scene(s) were not converted; enable scene import under Advanced to write s&box scenes for them." );
 			var issues = unresolved.Distinct().ToArray();
@@ -1525,8 +1687,17 @@ public static class UnityImport
 			operation = "preparing import details";
 			currentAsset = null;
 			var reportJson = JsonSerializer.Serialize( report, new JsonSerializerOptions { WriteIndented = true } );
+			// The code section only exists when code import ran, so a default import's report is unchanged.
+			if ( codeConversions != null )
+			{
+				var node = JsonNode.Parse( reportJson );
+				node["CodeConversions"] = codeConversions;
+				reportJson = node.ToJsonString( new JsonSerializerOptions { WriteIndented = true } );
+			}
 			cancel.ThrowIfCancellationRequested();
-			var prepared = new ImportResult( stage, selected.Length, conversions, files.Select( f => Path.Combine( stage, f + ".iup" ) ).ToArray(), reportedWarnings ) { Unresolved = issues, Information = information.ToArray(), ReportJson = reportJson };
+			var prepared = new ImportResult( stage, selected.Length, conversions, files.Select( f => Path.Combine( stage, f + ".iup" ) ).ToArray(), reportedWarnings )
+				{ Unresolved = issues, Information = information.ToArray(), ReportJson = reportJson,
+				  CodeFiles = codeFiles.ToArray(), CodeDeletes = codeDeletes.ToArray() };
 			preserveStage = true;
 
 			return prepared;
@@ -1589,6 +1760,25 @@ public static class UnityImport
 
 	/// <summary>The project's import folder, Assets/imported (or an existing Assets/Imported).</summary>
 	internal static string ImportedDirectory( string assetsDirectory ) => DiskPath( Path.GetFullPath( assetsDirectory ), "Imported" );
+
+	/// <summary>Stage subtree holding generated code files, so one staging tree carries both roots.</summary>
+	internal const string CodeStagePrefix = "code/";
+
+	/// <summary>
+	/// The project's Code folder, or null when this destination is not an s&amp;box project. Generated
+	/// components are only written where the compiler will see them: a .unitypackage imported into a
+	/// scratch folder must not grow a stray Code/ tree.
+	/// </summary>
+	internal static string CodeDirectory( string assetsDirectory )
+	{
+		var assets = Path.GetFullPath( assetsDirectory );
+		var project = Path.GetDirectoryName( assets );
+		if ( string.IsNullOrEmpty( project ) || !Directory.Exists( project ) ) return null;
+		var code = Path.Combine( project, "Code" );
+		if ( !Directory.Exists( code ) ) return null;
+		try { return Directory.EnumerateFiles( project, "*.sbproj" ).Any() ? code : null; }
+		catch ( Exception ex ) when ( ex is IOException or UnauthorizedAccessException ) { return null; }
+	}
 
 	/// <summary>
 	/// Refuses a path that passes through a link inside the s&amp;box project, which could send
@@ -1846,5 +2036,45 @@ public static class UnityImport
 			}
 		}
 		""";
+	}
+}
+
+/// <summary>
+/// The importer's ownership list for generated code, read back from Code/imported/code-manifest.json.
+/// It answers one question: which generated file did the last run write, and with what hash — so a
+/// hand-edited file is never silently overwritten and a stale one can be pruned.
+/// </summary>
+internal sealed class CodeManifest
+{
+	internal sealed record Entry( string Guid, string File, string Sha256 );
+
+	/// <summary>GUID to entry. Null when there is no readable manifest (a first run, or a hand-deleted one).</summary>
+	public Dictionary<string, Entry> Entries { get; } = new( StringComparer.OrdinalIgnoreCase );
+	public IEnumerable<Entry> Values => Entries.Values;
+
+	public bool TryGetValue( string guid, out Entry entry ) => Entries.TryGetValue( guid, out entry );
+
+	public static CodeManifest Read( string path )
+	{
+		if ( string.IsNullOrEmpty( path ) || !File.Exists( path ) ) return null;
+		try
+		{
+			var root = System.Text.Json.Nodes.JsonNode.Parse( File.ReadAllText( path ) );
+			if ( root?["Scripts"] is not System.Text.Json.Nodes.JsonArray scripts ) return null;
+			var manifest = new CodeManifest();
+			foreach ( var script in scripts.OfType<System.Text.Json.Nodes.JsonObject>() )
+			{
+				if ( script["Guid"]?.GetValue<string>() is not { Length: 32 } guid ) continue;
+				if ( script["File"]?.GetValue<string>() is not { Length: > 0 } file ) continue;
+				if ( script["Sha256"]?.GetValue<string>() is not { Length: 64 } sha ) continue;
+				manifest.Entries[guid] = new Entry( guid, file, sha );
+			}
+			return manifest;
+		}
+		catch ( Exception ex ) when ( ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException )
+		{
+			// A corrupt manifest means no provenance: report nothing as ours rather than delete files.
+			return null;
+		}
 	}
 }
