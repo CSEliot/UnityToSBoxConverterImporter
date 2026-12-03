@@ -1,0 +1,52 @@
+{
+  "Package": "codeprobe.unitypackage",
+  "Assets": 2,
+  "Converted": 0,
+  "Files": [
+    "PackageProbe/probe.png"
+  ],
+  "Unresolved": [
+    {
+      "Asset": "Scripts/CameraHotkeySwitch.cs",
+      "Code": "code-package-skipped",
+      "Message": "1 script(s) in this .unitypackage were not ported: code is emitted for project folders only.",
+      "Severity": "Warning"
+    }
+  ],
+  "ShaderGraphConversion": {
+    "ConversionEnabled": false,
+    "ReplaceHandPorts": false,
+    "GeneratedShaders": 0
+  },
+  "ShaderHeuristics": {},
+  "TextureProcessing": {
+    "ChannelsGenerated": 0,
+    "SourceDecodes": 0,
+    "ElapsedMilliseconds": 0
+  },
+  "Selection": [
+    {
+      "Source": "Scripts/CameraHotkeySwitch.cs",
+      "Explicit": true,
+      "OutputLabel": "Script \u2192 CODE",
+      "RequiredBy": []
+    },
+    {
+      "Source": "PackageProbe/probe.png",
+      "Explicit": true,
+      "OutputLabel": "Texture",
+      "RequiredBy": []
+    }
+  ],
+  "MaterialConversions": [],
+  "SceneConversions": [],
+  "Information": [
+    "Code: 1 script(s) found in a .unitypackage source - none ported (code is emitted for project folders only).",
+    "Warnings policy: 1 warning(s) restated an Unresolved entry word for word and were collapsed into it; Unresolved is the actionable copy. 0 issue(s) keep their own Warning line because that code reports skipped content."
+  ],
+  "Warnings": [],
+  "Destination": "C:\\Users\\Eliot\\AppData\\Local\\hermes\\profiles\\hermes-sbox\\cache\\scratch\\t49-pkg\\Project2\\Assets\\imported",
+  "CodeDestination": "C:\\Users\\Eliot\\AppData\\Local\\hermes\\profiles\\hermes-sbox\\cache\\scratch\\t49-pkg\\Project2\\Code",
+  "CodeFiles": [],
+  "Conflicts": []
+}

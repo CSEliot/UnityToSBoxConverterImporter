@@ -1,0 +1,18 @@
+$ harness --code --human codeprobe.unitypackage Project2/Assets report.json
+archive assets: 2
+assets=2 converted=0 files=1 changed=0
+issues: unresolved=1 warnings=0 info=2
+  code-package-skipped: 1
+UNRESOLVED Warning code-package-skipped Scripts/CameraHotkeySwitch.cs: 1 script(s) in this .unitypackage were not ported: code is emitted for project folders only.
+INFO Code: 1 script(s) found in a .unitypackage source - none ported (code is emitted for project folders only).
+INFO Warnings policy: 1 warning(s) restated an Unresolved entry word for word and were collapsed into it; Unresolved is the actionable copy. 0 issue(s) keep their own Warning line because that code reports skipped content.
+exit=1 (1 is the harness's documented 'issues unresolved' exit; the one issue is code-package-skipped)
+--- files on disk after the package import (find Project2) ---
+Project2/Assets/imported/packageprobe/probe.png
+Project2/codeprobe.sbproj
+--- Code tree ---
+Project2/Code
+--- report CodeDestination + Unresolved ---
+CodeDestination: C:\Users\Eliot\AppData\Local\hermes\profiles\hermes-sbox\cache\scratch\t49-pkg\Project2\Code
+Files: ['PackageProbe/probe.png']
+Unresolved: [{'Asset': 'Scripts/CameraHotkeySwitch.cs', 'Code': 'code-package-skipped', 'Message': '1 script(s) in this .unitypackage were not ported: code is emitted for project folders only.', 'Severity': 'Warning'}]

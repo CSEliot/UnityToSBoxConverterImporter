@@ -688,7 +688,19 @@ public static class UnityImport
 			var codeAssets = selected.Where( a => a.Kind == UnityAssetKind.Code )
 				.Select( a => UnityCode.Read( a, options.CodeExcludedFolders ) ).ToArray();
 			JsonObject codeConversions = null;
-			if ( codeAssets.Length > 0 )
+			// Part 1 ports project folders only (Director An 3): a .unitypackage has no project layout
+			// to prove the scripts belong to the destination, so its code is reported, never written.
+			// The archive tells the two apart by SourceDirectory - Read leaves it null, ReadDirectory
+			// sets the project folder - so the gate sits here, before any emission, and the skip is a
+			// named issue rather than a silent omission.
+			var codeAllowed = archive.SourceDirectory != null;
+			if ( codeAssets.Length > 0 && !codeAllowed )
+			{
+				Issue( codeAssets[0].Path, "code-package-skipped",
+					$"{codeAssets.Length} script(s) in this .unitypackage were not ported: code is emitted for project folders only." );
+				information.Add( $"Code: {codeAssets.Length} script(s) found in a .unitypackage source - none ported (code is emitted for project folders only)." );
+			}
+			if ( codeAssets.Length > 0 && codeAllowed )
 			{
 				var codeStage = Path.Combine( stage, "code" );
 				string CodeOutput( string relative )

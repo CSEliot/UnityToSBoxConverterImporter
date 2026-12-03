@@ -1,0 +1,13 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+C:\cseliot\1-Development\1-SBox\2-Projects\t49gatesproj-49\Libraries\based.pathtool\Code\Path.cs(96,80): warning CS0618: 'GameTransform.Position' is obsolete: 'Use WorldPosition instead of Transform.Position' [C:\cseliot\1-Development\1-SBox\2-Projects\t49gatesproj-49\Libraries\based.pathtool\Code\pathtool.csproj]
+  pathtool -> C:\cseliot\1-Development\1-SBox\1-Engine-Builds\Dev\sbox-public\game\.vs\output\pathtool.dll
+  unityimporterplus_branch_2 -> C:\cseliot\1-Development\1-SBox\1-Engine-Builds\Dev\sbox-public\game\.vs\output\unityimporterplus_branch_2.dll
+
+Build succeeded.
+
+C:\cseliot\1-Development\1-SBox\2-Projects\t49gatesproj-49\Libraries\based.pathtool\Code\Path.cs(96,80): warning CS0618: 'GameTransform.Position' is obsolete: 'Use WorldPosition instead of Transform.Position' [C:\cseliot\1-Development\1-SBox\2-Projects\t49gatesproj-49\Libraries\based.pathtool\Code\pathtool.csproj]
+    1 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.23

@@ -1,0 +1,13 @@
+$ harness --code --human --folders Scripts C:/.../SyntyForest Project2/Assets report.json
+unity project: C:\cseliot\1-Development\4-Unity\2-Projects\SyntyForest
+selected folders: Scripts
+archive assets: 4
+assets=1 converted=0 files=0 changed=2
+issues: unresolved=0 warnings=0 info=3
+INFO Code: 1 script(s) found - 1 ported, 0 not convertible, 0 editor-only, 0 excluded.
+INFO 3 unsupported files were excluded.
+INFO Warnings policy: 6 ide-metadata warning(s) ignored, not a defect (IDE and OS metadata folders are not Unity assets, so no .meta sidecar is expected for their files).
+exit=0
+--- files on disk after the folder import (same project root) ---
+Project2/Code/imported/code-manifest.json
+Project2/Code/imported/scripts/camerahotkeyswitch.cs

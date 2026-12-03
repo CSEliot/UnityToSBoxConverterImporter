@@ -1,0 +1,58 @@
+{
+  "Package": "SyntyForest",
+  "Assets": 1,
+  "Converted": 0,
+  "Files": [],
+  "Unresolved": [],
+  "ShaderGraphConversion": {
+    "ConversionEnabled": false,
+    "ReplaceHandPorts": false,
+    "GeneratedShaders": 0
+  },
+  "ShaderHeuristics": {},
+  "TextureProcessing": {
+    "ChannelsGenerated": 0,
+    "SourceDecodes": 0,
+    "ElapsedMilliseconds": 0
+  },
+  "Selection": [
+    {
+      "Source": "Scripts/CameraHotkeySwitch.cs",
+      "Explicit": true,
+      "OutputLabel": "Script \u2192 CODE",
+      "RequiredBy": []
+    }
+  ],
+  "MaterialConversions": [],
+  "SceneConversions": [],
+  "Information": [
+    "Code: 1 script(s) found \u2014 1 ported, 0 not convertible, 0 editor-only, 0 excluded.",
+    "3 unsupported files were excluded.",
+    "Warnings policy: 6 ide-metadata warning(s) ignored, not a defect (IDE and OS metadata folders are not Unity assets, so no .meta sidecar is expected for their files)."
+  ],
+  "Warnings": [],
+  "CodeConversions": {
+    "Found": 1,
+    "Runtime": 1,
+    "Ported": 1,
+    "NotConvertible": 0,
+    "EditorOnly": 0,
+    "Excluded": 0,
+    "External": {
+      "Guids": 0,
+      "Blocks": 0
+    },
+    "Blocks": {
+      "Ported": 0,
+      "NotPorted": 0,
+      "External": 0
+    }
+  },
+  "Destination": "C:\\Users\\Eliot\\AppData\\Local\\hermes\\profiles\\hermes-sbox\\cache\\scratch\\t49-pkg\\Project2\\Assets\\imported",
+  "CodeDestination": "C:\\Users\\Eliot\\AppData\\Local\\hermes\\profiles\\hermes-sbox\\cache\\scratch\\t49-pkg\\Project2\\Code",
+  "CodeFiles": [
+    "imported/scripts/CameraHotkeySwitch.cs",
+    "imported/code-manifest.json"
+  ],
+  "Conflicts": []
+}
