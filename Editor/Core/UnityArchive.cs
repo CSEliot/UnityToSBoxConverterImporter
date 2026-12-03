@@ -10,7 +10,7 @@ using System.Threading;
 
 namespace ImportUnityPackage;
 
-public enum UnityAssetKind { Unsupported, Material, Texture, Model, ModelSupport, Prefab, Scene, Terrain }
+public enum UnityAssetKind { Unsupported, Material, Texture, Model, ModelSupport, Prefab, Scene, Terrain, Code, CodeSupport }
 
 public sealed class UnityAsset
 {
@@ -194,6 +194,10 @@ public sealed class UnityArchive : IDisposable
 		".mtl" => UnityAssetKind.ModelSupport,
 		".prefab" => UnityAssetKind.Prefab,
 		".unity" => UnityAssetKind.Scene,
+		// A Unity script is an asset the importer can port from a hand-authored template; an assembly
+		// definition describes compile boundaries that s&box does not have, so it is support only.
+		".cs" => UnityAssetKind.Code,
+		".asmdef" or ".asmref" => UnityAssetKind.CodeSupport,
 		_ => UnityAssetKind.Unsupported
 	};
 
