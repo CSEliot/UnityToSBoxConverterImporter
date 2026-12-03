@@ -35,7 +35,7 @@ public sealed class UnityScriptPort
 	public string[] MappedFields { get; init; } = Array.Empty<string>();
 	/// <summary>Reads the attach site's overrides from the Unity YAML body. Null when the port has no properties.</summary>
 	public Func<string, ObjectGuidFor, UnityScriptValues> Read { get; init; }
-	/// <summary>The generated file's exact text (LF, one trailing newline).</summary>
+	/// <summary>The generated file's exact text: header, body, LF endings and exactly one trailing newline.</summary>
 	public string Template { get; init; }
 
 	public string EmittedType => Namespace + "." + ClassName;
@@ -450,6 +450,9 @@ public sealed class UnityScriptPort
 		return Header + "\n\n" + text + "\n";
 	}
 
-	/// <summary>The whole generated file, normalized to LF with one trailing newline.</summary>
-	public static string Render( UnityScriptPort port ) => FileText( port.Template );
+	/// <summary>
+	/// The whole generated file. <see cref="Template"/> is already <see cref="FileText"/> of the raw body, so
+	/// it carries the header, LF endings and one trailing newline; rendering it again would repeat the header.
+	/// </summary>
+	public static string Render( UnityScriptPort port ) => port.Template;
 }

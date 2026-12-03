@@ -150,6 +150,8 @@ internal static class UnitySceneExport
 		public HdrpCounts Hdrp;
 		public List<string> Information;
 		public List<string> Warnings;
+		/// <summary>Report issues that already carry a code (code-identity-mismatch), filed by the importer.</summary>
+		public List<(string Code, string Message)> Issues;
 		/// <summary>Generated sky material document for the scene's authored HDRI sky or generated gradient, or null.</summary>
 		public string SkyMaterialPath;
 		public string SkyMaterialText;
@@ -856,6 +858,7 @@ internal static class UnitySceneExport
 			Hdrp = hdrp,
 			Information = result.Information,
 			Warnings = result.Warnings,
+			Issues = result.Issues,
 			SkyMaterialPath = skyMaterialPath,
 			SkyMaterialText = skyMaterialText,
 			SkyTexturePath = skyTexturePath,

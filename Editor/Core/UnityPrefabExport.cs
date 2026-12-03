@@ -662,6 +662,9 @@ internal static class UnityPrefabExport
 		public string Json;
 		public List<string> Information { get; } = new();
 		public List<string> Warnings { get; } = new();
+		/// <summary>Warnings that already carry their report issue code, so the importer can file them as
+		/// Unresolved entries instead of an anonymous warning line (code-identity-mismatch today).</summary>
+		public List<(string Code, string Message)> Issues { get; } = new();
 	}
 
 	/// <summary>
@@ -1677,7 +1680,9 @@ internal static class UnityPrefabExport
 				if ( port == null ) continue;
 				if ( !UnityScriptPort.IdentityMatches( script.Body, port ) )
 				{
-					Result.Warnings.Add( $"{name}: m_EditorClassIdentifier disagrees with {port.ClassName} (script {port.Guid}); the component was not emitted." );
+					// Coded, not anonymous: the plan promises code-identity-mismatch and the importer files
+					// it as an Unresolved entry (the message is also the warning line, via Issue()).
+					Result.Issues.Add( ("code-identity-mismatch", $"{name}: m_EditorClassIdentifier disagrees with {port.ClassName} (script {port.Guid}); the component was not emitted.") );
 					continue;
 				}
 				var ported = UnityScriptPort.Component( StableGuid( $"{Key}:{script.Id}" ), script.Body, port,

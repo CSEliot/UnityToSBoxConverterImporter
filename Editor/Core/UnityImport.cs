@@ -715,7 +715,10 @@ public static class UnityImport
 				{
 					cancel.ThrowIfCancellationRequested();
 					var port = UnityScriptPort.Resolve( code.Guid );
-					var status = UnityCode.Label( code.Role );
+					// A runtime script no template covers is not convertible, which is the status the plan
+					// promised the report and manifest would use; the issue code stays code-no-port so the
+					// cause (no hand-authored port) is still the named one.
+					var status = code.Role == UnityCodeRole.Runtime && port == null ? "NotConvertible" : UnityCode.Label( code.Role );
 					string file = null, sha = null, onDisk = null;
 					var handEdited = false;
 					if ( code.Role == UnityCodeRole.Runtime && port != null )
@@ -732,6 +735,10 @@ public static class UnityImport
 							// A hand edit wins: the generated file belongs to the user once they change it.
 							// The entry is written back with HandEdited and the on-disk hash, so this run does
 							// not destroy the provenance that keeps the edit safe on the next one.
+							// Accepted gaps, both by design (see journal 12-review-fix.md): an edit recorded by
+							// the pre-fix build as File:null/Sha256:null has no entry Read accepts, so it can be
+							// overwritten once; and a file with no prior entry at all is adopted as ours. Both
+							// only affect manifests written by a build that was never pushed.
 							var edited = onDisk != null && onDisk != sha && previous != null
 								&& previous.TryGetValue( code.Guid, out var known )
 								&& (known.HandEdited || onDisk != known.Sha256);
@@ -774,11 +781,20 @@ public static class UnityImport
 				}
 				// Orphan rule: a manifest entry whose source script is gone is deleted only while its
 				// generated file still has the manifest's hash. A hand-edited orphan is kept and named.
+				// code-manifest.json is user-writable, so an orphan's File is honoured only while it stays
+				// under <Code>/imported: the same base + separator prefix test ImportMerge.Target() applies.
+				// A crafted "../" entry is refused and reported, never handed to the delete list.
 				if ( codeRoot != null && previous != null )
 				{
+					var importedRoot = Path.GetFullPath( DiskPath( codeRoot, "imported" ) ) + Path.DirectorySeparatorChar;
 					foreach ( var orphan in previous.Values.Where( p => !codeAssets.Any( c => c.Guid.Equals( p.Guid, StringComparison.OrdinalIgnoreCase ) ) ) )
 					{
-						var path = DiskPath( codeRoot, orphan.File );
+						var path = Path.GetFullPath( DiskPath( codeRoot, orphan.File ) );
+						if ( !path.StartsWith( importedRoot, StringComparison.OrdinalIgnoreCase ) )
+						{
+							Issue( orphan.File, "code-orphan", "its manifest path does not resolve under Code/imported; the entry was not deleted." );
+							continue;
+						}
 						var hash = ImportMergePlan.HashFile( path );
 						if ( hash == null ) continue;
 						if ( hash == orphan.Sha256 && !orphan.HandEdited ) codeDeletes.Add( path );
@@ -817,19 +833,24 @@ public static class UnityImport
 					File.WriteAllText( CodeOutput( "imported/code-manifest.json" ),
 						manifest.ToJsonString( new JsonSerializerOptions { WriteIndented = true } ) + "\n" );
 				}
+				// NotConvertible is one number with two causes: a script only s&box cannot use (a
+				// ScriptableObject) and a runtime script no hand-authored template covers. The report
+				// and the summary line read the same count, so the two never disagree again.
+				var notConvertible = codeAssets.Count( c => c.Role == UnityCodeRole.NotConvertible
+					|| (c.Role == UnityCodeRole.Runtime && UnityScriptPort.Resolve( c.Guid ) == null) );
 				codeConversions = new JsonObject
 				{
 					["Found"] = codeAssets.Length,
 					["Runtime"] = codeAssets.Count( c => c.Role == UnityCodeRole.Runtime ),
 					["Ported"] = emittedGuids.Count,
-					["NotConvertible"] = codeAssets.Count( c => c.Role == UnityCodeRole.NotConvertible ),
+					["NotConvertible"] = notConvertible,
 					["EditorOnly"] = codeAssets.Count( c => c.Role == UnityCodeRole.EditorOnly ),
 					["Excluded"] = codeAssets.Count( c => c.Role == UnityCodeRole.Excluded ),
 					["External"] = new JsonObject { ["Guids"] = externalGuids.Count, ["Blocks"] = externalBlocks },
 					["Blocks"] = new JsonObject { ["Ported"] = portedBlocks, ["NotPorted"] = unportedBlocks, ["External"] = externalBlocks },
 				};
 				information.Add( $"Code: {codeAssets.Length} script(s) found — {emittedGuids.Count} ported, " +
-					$"{codeAssets.Count( c => c.Role == UnityCodeRole.NotConvertible )} not convertible, {codeAssets.Count( c => c.Role == UnityCodeRole.EditorOnly )} editor-only, " +
+					$"{notConvertible} not convertible, {codeAssets.Count( c => c.Role == UnityCodeRole.EditorOnly )} editor-only, " +
 					$"{codeAssets.Count( c => c.Role == UnityCodeRole.Excluded )} excluded." );
 				if ( portedBlocks + unportedBlocks + externalBlocks > 0 )
 					information.Add( $"Code: {portedBlocks} script component block(s) bound to a generated type" +
@@ -1498,6 +1519,7 @@ public static class UnityImport
 					documents.Add( (Output( prefabPaths[asset.Guid] ), prefab.Json) );
 					conversions++;
 					warnings.AddRange( prefab.Warnings.Select( w => $"{asset.Path}: {w}" ) );
+					foreach ( var (issueCode, issueMessage) in prefab.Issues ) Issue( asset.Path, issueCode, issueMessage );
 					information.AddRange( prefab.Information.Select( m => $"{asset.Path}: {m}" ) );
 				}
 				catch ( InvalidDataException ex ) { Issue( asset.Path, "conversion-skipped", $"Prefab conversion skipped. {ex.Message}" ); }
@@ -1530,6 +1552,7 @@ public static class UnityImport
 						SkipCauses = s.Skips.Causes.ToDictionary( c => c.Cause, c => new { c.Count, Samples = c.Samples } )
 					} );
 					warnings.AddRange( scene.Warnings.Select( w => $"{asset.Path}: {w}" ) );
+					foreach ( var (issueCode, issueMessage) in scene.Issues ) Issue( asset.Path, issueCode, issueMessage );
 					information.AddRange( scene.Information.Select( m => $"{asset.Path}: {m}" ) );
 					hdrpComponents += scene.Hdrp;
 					// One grouped Error per scene: the losses are already counted by cause, so the report names the
