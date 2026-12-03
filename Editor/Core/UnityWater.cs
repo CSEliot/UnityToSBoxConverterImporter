@@ -121,15 +121,6 @@ public static class UnityWater
 		double[] ScrollingTiling,
 		double[] ScrollingTintSrgb );
 
-	/// <summary>True when a Shader Graph asset path resolves to a Water graph (e.g. PNB_Core/Shaders/Water.shadergraph).</summary>
-	internal static bool IsWaterShaderGraphPath( string graphPath ) =>
-		!string.IsNullOrEmpty( graphPath ) &&
-		string.Equals( Path.GetFileName( graphPath ), "Water.shadergraph", StringComparison.OrdinalIgnoreCase );
-
-	/// <summary>True when <paramref name="material"/> is a translucent Shader Graph water material that needs water conversion.</summary>
-	internal static bool IsWaterMaterial( UnityMaterial material ) =>
-		material != null && material.IsWaterShaderGraph && material.IsTranslucent;
-
 	/// <summary>Deterministic companion *.water.vmat resource path next to <paramref name="baseVmatPath"/>.</summary>
 	internal static string CompanionWaterVmatPath( string baseVmatPath ) =>
 		baseVmatPath.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase )
@@ -384,7 +375,10 @@ public static class UnityWater
 		if ( !EnableWaterVolumeHeuristic ) { reason = "disabled"; return false; }
 		if ( string.IsNullOrEmpty( waterVmatPath ) || localBoundsMetres == null ) { reason = "missing water material or bounds"; return false; }
 
-		var isWaterMaterial = IsWaterMaterial( material );
+		// One authority (task 48.1): the volume path asks the replacement library, exactly like the
+		// plane's .vmat and the .water.vmat gate do. The old name-equality predicate here was the last
+		// place a graph's file name still decided part of water.
+		var isWaterMaterial = UnityShaderHeuristic.IsWaterSurface( material );
 		var isWaterLayer = unityLayer == WaterVolumeUnityWaterLayer;
 		if ( WaterVolumeRequireWaterLayer && !isWaterLayer ) { reason = $"layer {unityLayer} != {WaterVolumeUnityWaterLayer}"; return false; }
 		if ( !isWaterMaterial && !isWaterLayer ) { reason = "neither a water material nor Unity water layer"; return false; }

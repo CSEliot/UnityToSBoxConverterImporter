@@ -197,12 +197,17 @@ public sealed class UnityMaterial
 	public string GeneratedShaderPath { get; set; }
 	/// <summary>True only when a converted graph AND its generated shader path are both present.</summary>
 	public bool HasGeneratedShader => ConvertedGraph is { ShaderText.Length: > 0 } && !string.IsNullOrEmpty( GeneratedShaderPath );
-	/// <summary>True when this material resolves to Unity's Foliage.shadergraph.</summary>
-	public bool IsFoliageShaderGraph => IsShaderGraph
-		&& !string.IsNullOrEmpty( ShaderGraphPath )
-		&& string.Equals( Path.GetFileName( ShaderGraphPath ), "Foliage.shadergraph", StringComparison.OrdinalIgnoreCase );
-	/// <summary>True when this material resolves to a Water Shader Graph (e.g. PNB_Core/Shaders/Water.shadergraph).</summary>
-	public bool IsWaterShaderGraph => IsShaderGraph && UnityWater.IsWaterShaderGraphPath( ShaderGraphPath );
+	/// <summary>
+	/// True when this material resolves to the recognized breeze/foliage use case. Decided by the
+	/// replacement library (task 48.1), not by the graph's file name: the old equality test on
+	/// "Foliage.shadergraph" made the graph's name the only thing that could ever route a wind
+	/// material, so a copy of the graph under another name was silently routed as generic.
+	/// NOT named ...ShaderGraph: the rule deliberately matches a plain shader material that carries the
+	/// foliage property vocabulary, not only a Shader Graph one.
+	/// </summary>
+	public bool IsFoliageUseCase => UnityShaderHeuristic.IsFoliage( this );
+	/// <summary>True when this material came from a Unity TerrainLayer asset (it emits a .vmat too).</summary>
+	internal bool IsTerrainLayer => terrainLayer;
 	static readonly Regex GuidPattern = new( @"guid:\s*([a-fA-F0-9]{32})" );
 
 	public static IEnumerable<string> References( string text ) => GuidPattern.Matches( text )
@@ -400,7 +405,7 @@ public sealed class UnityMaterial
 				if ( channelImages.ContainsKey( "opacity" ) ) break;
 			}
 			// Foliage.shadergraph branches VertexColor.b <= 0.5 to _Trunk_Texture for both BaseColor and Alpha.
-			if ( IsFoliageShaderGraph && Textures.TryGetValue( "_Trunk_Texture", out var trunkGuid ) )
+			if ( IsFoliageUseCase && Textures.TryGetValue( "_Trunk_Texture", out var trunkGuid ) )
 				Channel( "trunk_opacity", trunkGuid, 3 );
 		}
 		if ( channelImages.Count > 0 ) Warnings.RemoveAll( w => w.StartsWith( "Packed metallic/" ) || w.StartsWith( "Unity terrain mask channels" ) );
@@ -555,15 +560,18 @@ public sealed class UnityMaterial
 
 	public string ToVmat( Func<string, string> resolve )
 	{
-		// Hand-port allow-list (Task 44 fix set): glass, water and foliage keep their authored hand-written
-		// shaders until the generated ones are proven on real content. Water must use its source-faithful
-		// depth palette (the visible plane and the WaterBody volume share this material family); an
-		// untextured transparent Unity material is window glass and s&box draws that with its glass shader;
-		// FoliageVmat preserves the leaf/trunk split the generated graph cannot yet drive. Sky/cloud/
-		// particle graphs have no hand port and use the generated shaders (unlit path).
-		if ( UnityWater.IsWaterMaterial( this ) ) return UnityWater.ToWaterSurfaceVmat( this, resolve );
-		if ( Translucent && ColorProperties.All( p => !Textures.ContainsKey( p ) ) ) return GlassVmat( resolve );
-		if ( IsFoliageShaderGraph ) return FoliageVmat( resolve );
+		// ONE routing authority (task 48.1, Director answer 2): the replacement library decides whether
+		// this material is a recognized use case, and only a material it does not recognize may bind a
+		// generated shader. The order below IS the library's rule order, reproduced so a reader can see
+		// the precedence in one place: water, glass, foliage, then the generated graph, then plain.
+		// WHY water first: the visible plane keeps the source-faithful depth palette; WHY glass:
+		// an untextured transparent Unity material is window glass and s&box draws that with its glass
+		// shader; WHY foliage: FoliageVmat preserves the leaf/trunk split the generated graph cannot yet
+		// drive (that is the translation half's remaining work, tasks 48.4/48.5).
+		var route = UnityShaderHeuristic.Route( this );
+		if ( route.Kind == ShaderReplacementKind.WaterSurface ) return UnityWater.ToWaterSurfaceVmat( this, resolve );
+		if ( route.Kind == ShaderReplacementKind.Glass ) return GlassVmat( resolve );
+		if ( route.Kind == ShaderReplacementKind.Foliage ) return FoliageVmat( resolve );
 		// v1.0 default (Task 46): every other graph that converted drives its own generated shader. With
 		// ReplaceHandPorts off the hand-written routes below stay in force, so the knob is an A/B switch.
 		if ( ShaderGraphSettings.ReplaceHandPorts && HasGeneratedShader ) return ConvertedGraphVmat( resolve );

@@ -501,6 +501,9 @@ public static class UnityImport
 			}
 		}
 		var convertedMaterials = new Dictionary<string, UnityMaterial>( StringComparer.OrdinalIgnoreCase );
+		// Task 48.1: every converted material plus its archive path, so the replacement library's
+		// decisions can be reported once the whole import is known (grouped, not 217 lines).
+		var detectedMaterials = new List<(string Path, UnityMaterial Material)>();
 		// Task 46 (S4/v1.0): one conversion per graph guid, reused by every material that names it. The
 		// cache stores null on failure so a broken graph is attempted once, never per material, and a
 		// failed conversion leaves ConvertedGraph unset so the material keeps its hand-written route.
@@ -816,7 +819,7 @@ public static class UnityImport
 						{
 							documents.Add( (Output( materialPaths[asset.Guid] + ".vmat" ), material.ToVmat( Resolve )) );
 							conversions++;
-							if ( UnityWater.IsWaterMaterial( material ) )
+							if ( UnityShaderHeuristic.IsWaterSurface( material ) )
 							{
 								var waterRel = materialPaths[asset.Guid] + ".water.vmat";
 								documents.Add( (Output( waterRel ), UnityWater.ToWaterVolumeVmat( material, Resolve )) );
@@ -833,6 +836,7 @@ public static class UnityImport
 									material.HasGeneratedShader ? material.GeneratedShaderPath : null ) );
 						}
 						convertedMaterials[asset.Guid] = material;
+						detectedMaterials.Add( (asset.Path, material) );
 						if ( planned.Tmat ) { documents.Add( (Output( materialPaths[asset.Guid] + ".tmat" ), material.ToTmat( Resolve )) ); conversions++; }
 						warnings.AddRange( material.Warnings.Select( w => $"{asset.Path}: {w}" ) );
 						information.AddRange( material.Information.Select( m => $"{asset.Path}: {m}" ) );
@@ -1489,6 +1493,9 @@ public static class UnityImport
 				} ).ToArray();
 				information.AddRange( UnityUrp.ShaderGraphConversionReport( graphReport ) );
 			}
+			// Task 48.1: grouped replacement-library decisions. Runs after every material converted, so
+			// the counts are complete; this is the on-disk audit trail for "which route won and why".
+			information.AddRange( UnityShaderHeuristic.Summarise( detectedMaterials ) );
 			var unsupported = archive.Assets.Count( a => a.Kind == UnityAssetKind.Unsupported );
 			if ( unsupported > 0 ) information.Add( $"{unsupported} unsupported files (such as scripts) were excluded." );
 			var scenesOff = options.Scenes ? 0 : archive.Assets.Count( a => a.Kind == UnityAssetKind.Scene );
@@ -1502,6 +1509,7 @@ public static class UnityImport
 				Package = Path.GetFileName( archive.FileName ), Assets = selected.Length, Converted = conversions,
 				Files = files.ToArray(), Unresolved = issues,
 				ShaderGraphConversion = new { ShaderGraphSettings.ConversionEnabled, ShaderGraphSettings.ReplaceHandPorts, GeneratedShaders = generatedShaderPaths.Count },
+				ShaderHeuristics = UnityShaderHeuristic.Counts( detectedMaterials ),
 				TextureProcessing = new { ChannelsGenerated = channelRequests.Count, SourceDecodes = channelRequests.Select( r => r.Source ).Distinct().Count(), ElapsedMilliseconds = channelTimer.ElapsedMilliseconds },
 				Selection = plan.Assets.Select( a => new { Source = a.Asset.Path, a.Explicit, a.OutputLabel,
 					RequiredBy = a.RequiredBy.Select( d => new { Source = d.Asset.Path, d.Reason } ).ToArray() } ).ToArray(),
