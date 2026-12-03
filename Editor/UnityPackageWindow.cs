@@ -36,6 +36,7 @@ public sealed class UnityPackageWindow : Widget
 	readonly Label stageLabel;
 	readonly Label selection;
 	readonly Checkbox importScenes;
+	readonly Checkbox importCode;
 	readonly Checkbox importShaders;
 	readonly Button selectAll;
 	readonly Button selectNone;
@@ -57,7 +58,7 @@ public sealed class UnityPackageWindow : Widget
 			// every read (plan refresh and the import itself) before the options are built.
 			if ( importShaders != null && importShaders.Value ) ShaderGraphSettings.Enable();
 			else ShaderGraphSettings.Disable();
-			return ImportOptions.Auto( importScenes.Value );
+			return ImportOptions.Auto( importScenes.Value, importCode.Value );
 		}
 	}
 
@@ -116,14 +117,17 @@ public sealed class UnityPackageWindow : Widget
 		var terrainNote = advanced.Layout.Add( new Label( "Unity terrain layers always generate TMAT output (terrain-only; other materials keep VMAT). Unity terrain itself is not recreated." ) );
 		terrainNote.WordWrap = true;
 		importScenes = advanced.Layout.Add( new Checkbox( "Also import Unity scenes (.unity → .scene)" ) );
-		importScenes.ToolTip = "Writes an s&box scene for each selected Unity scene after its prefabs, models and materials are generated. Lights, cameras, skybox and fog are approximated; scripts, terrain, lightmaps and post-processing are not converted.";
+		importScenes.ToolTip = "Writes an s&box scene for each selected Unity scene after its prefabs, models and materials are generated. Lights, cameras, skybox and fog are approximated; script attachments, terrain, lightmaps and post-processing are not converted.";
 		importScenes.StateChanged += _ => RefreshSelection();
+		importCode = advanced.Layout.Add( new Checkbox( "Import runtime scripts (ported to generated C# components)" ) );
+		importCode.ToolTip = "Ports supported runtime MonoBehaviours from hand-authored templates into Code/imported and rebinds the prefab/scene components that use them. Editor-only scripts, external package scripts and unsupported classes are reported, never translated.";
+		importCode.StateChanged += _ => RefreshSelection();
 		importShaders = advanced.Layout.Add( new Checkbox( "Import shaders (experimental Shader Graph conversion)" ) );
 		importShaders.ToolTip = "Converts each Unity Shader Graph to a generated .shader and points its material at it. Unchecked (the default, and the stable path) uses the hand-written material routes instead; leave it off unless you want to evaluate the experimental conversion.";
 		importShaders.StateChanged += _ => RefreshSelection();
 		advanced.Visible = false;
 		advancedToggle.Clicked = () => { advanced.Visible = !advanced.Visible; advancedToggle.Text = advanced.Visible ? "Advanced ▾" : "Advanced ▸"; };
-		var scope = Layout.Add( new Label( "Custom shader appearance, scripts, terrain and lightmaps are not reproduced. Further conversion issues appear in the import report." ) );
+		var scope = Layout.Add( new Label( "Custom shader appearance, terrain and lightmaps are not reproduced. Runtime scripts are ported only when 'Import runtime scripts' is enabled; anything skipped by either option appears in the import report." ) );
 		scope.WordWrap = true;
 		stageLabel = Layout.Add( new Label( "" ) { Visible = false } );
 		stageLabel.SetStyles( "color: #7fce83; font-weight: bold;" );
@@ -476,7 +480,7 @@ public sealed class UnityPackageWindow : Widget
 	void RefreshSelection()
 	{
 		if ( confirm == null ) return;
-		browse.Enabled = browseFolder.Enabled = tree.Enabled = importScenes.Enabled = importShaders.Enabled = advancedToggle.Enabled = !Busy;
+		browse.Enabled = browseFolder.Enabled = tree.Enabled = importScenes.Enabled = importCode.Enabled = importShaders.Enabled = advancedToggle.Enabled = !Busy;
 		selectAll.Enabled = selectNone.Enabled = expandAll.Enabled = collapseAll.Enabled = !Busy && archive != null;
 		expandLayer.Enabled = collapseLayer.Enabled = !Busy && archive != null;
 		cancel.Enabled = !Busy || cancellation?.IsCancellationRequested != true;

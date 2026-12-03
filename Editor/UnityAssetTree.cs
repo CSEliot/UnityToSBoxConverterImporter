@@ -84,8 +84,12 @@ public sealed class UnityAssetTree : TreeView
 		public UnityAsset Asset { get; init; }
 		public AssetNode( string name, UnityAssetTree owner ) { Name = name; this.owner = owner; }
 		IEnumerable<UnityAsset> Leaves => Asset != null ? new[] { Asset } : Children.OfType<AssetNode>().SelectMany( c => c.Leaves );
-		/// <summary>Selectable: supported, and for a scene only while scene import is on.</summary>
-		bool Eligible( UnityAsset asset ) => asset.Kind != UnityAssetKind.Unsupported && (asset.Kind != UnityAssetKind.Scene || owner.plan()?.Options.Scenes == true);
+		/// <summary>Code assets (scripts and their assembly definitions) need the Code option, like scenes need Scenes.</summary>
+		static bool IsCode( UnityAsset asset ) => asset.Kind is UnityAssetKind.Code or UnityAssetKind.CodeSupport;
+		/// <summary>Selectable: supported, and for a scene only while scene import is on, for code only while code import is on.</summary>
+		bool Eligible( UnityAsset asset ) => asset.Kind != UnityAssetKind.Unsupported
+			&& (asset.Kind != UnityAssetKind.Scene || owner.plan()?.Options.Scenes == true)
+			&& (!IsCode( asset ) || owner.plan()?.Options.Code == true);
 		public void ToggleSelection()
 		{
 			owner.describe( Asset );
@@ -114,10 +118,14 @@ public sealed class UnityAssetTree : TreeView
 			Paint.DrawIcon( item.Rect, checkbox, 18, TextFlag.LeftCenter );
 			Paint.DrawIcon( item.Rect.Shrink( 24, 0, 0, 0 ), Asset == null ? "folder" : Asset.Kind switch
 			{
-				UnityAssetKind.Material => "palette", UnityAssetKind.Texture => "image", UnityAssetKind.Model => "view_in_ar", UnityAssetKind.Prefab => "account_tree", UnityAssetKind.Scene => "public", _ => "description"
+				UnityAssetKind.Material => "palette", UnityAssetKind.Texture => "image", UnityAssetKind.Model => "view_in_ar", UnityAssetKind.Prefab => "account_tree", UnityAssetKind.Scene => "public", UnityAssetKind.Code => "code", UnityAssetKind.CodeSupport => "data_object", _ => "description"
 			}, 18, TextFlag.LeftCenter );
-			var annotation = Asset?.Kind == UnityAssetKind.Unsupported ? " (unsupported)" : entry == null ? Asset?.Kind == UnityAssetKind.Scene && plan?.Options.Scenes != true ? " (scene import off)" : "" :
-				$" · {entry.OutputLabel}" + (!entry.Explicit ? " · dependency" : "") + (plan.Issues.Any( i => i.Asset == Asset.Path ) ? " · issue" : "");
+			var annotation =
+				Asset == null ? "" :
+				entry != null ? $" · {entry.OutputLabel}" + (!entry.Explicit ? " · dependency" : "") + (plan.Issues.Any( i => i.Asset == Asset.Path ) ? " · issue" : "") :
+				Asset.Kind == UnityAssetKind.Unsupported ? " (unsupported)" :
+				IsCode( Asset ) && plan?.Options.Code != true ? " (code import off)" :
+				Asset.Kind == UnityAssetKind.Scene && plan?.Options.Scenes != true ? " (scene import off)" : "";
 			Paint.DrawText( item.Rect.Shrink( 48, 0, 0, 0 ), Name + annotation, TextFlag.LeftCenter );
 		}
 	}

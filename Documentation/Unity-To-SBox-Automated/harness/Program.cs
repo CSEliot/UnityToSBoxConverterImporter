@@ -13,7 +13,7 @@ using ImportUnityPackage;
 // the harness has always used (Editor/Core via UnityImport.Run + ImportOptions.Auto); it now has
 // real argument parsing and two console-output modes. Verbose is the default and is byte-for-byte
 // the legacy output, so every existing gate/baseline keeps working.
-//   harness [--scenes] [-h|--human] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]
+//   harness [--scenes] [--code] [-h|--human] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]
 //   harness [--folders A,B] <unity-project-dir> <assetsDirectory> [report.json]
 //   harness --help
 // NOTE: -h / --human means "Human-Readable" (reduced verbosity), NOT help; --help is the help switch.
@@ -23,6 +23,7 @@ internal static class Program
 	internal static class CliSettings
 	{
 		public const string ScenesFlag = "--scenes";
+		public const string CodeFlag = "--code";
 		public const string FoldersFlag = "--folders";
 		public const string FoldersPrefix = "--folders=";
 		public const string ShaderGraphFlag = "--shadergraph";
@@ -34,7 +35,7 @@ internal static class Program
 		public const string DefaultReportFile = "import-report.json";
 		public const char FolderSeparator = ',';
 		public const string AllFoldersAnswer = "*";
-		public const string Usage = "usage: harness [--import-shaders] [--scenes] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]\n       harness --shadergraph <file.shadergraph> [--subgraphs <dir>] <outDir>";
+		public const string Usage = "usage: harness [--import-shaders] [--scenes] [--code] [-h|--human] [--folders A,B] <package.unitypackage|unity-project-dir> <assetsDirectory> [report.json]\n       harness --shadergraph <file.shadergraph> [--subgraphs <dir>] <outDir>";
 
 		// Per-section output caps. int.MaxValue lists everything (the legacy/default behaviour);
 		// the human values are small so the summary stays compact. Change any of these to tune output.
@@ -60,6 +61,7 @@ internal static class Program
 	private sealed class Invocation
 	{
 		public bool Scenes;
+		public bool Code;
 		public Verbosity Verbosity = Verbosity.Verbose;
 		public string Package;
 		public string Assets;
@@ -118,6 +120,7 @@ internal static class Program
 				cmd.SubgraphDirectory = Path.GetFullPath( args[i] );
 			}
 			else if ( a == CliSettings.ScenesFlag ) cmd.Scenes = true;
+			else if ( a == CliSettings.CodeFlag ) cmd.Code = true;
 			else if ( a == CliSettings.ImportShadersFlag ) cmd.ImportShaders = true;
 			else if ( a == CliSettings.NoShaderGraphFlag ) cmd.NoShaderGraph = true;
 			else if ( CliSettings.HumanFlags.Contains( a, StringComparer.Ordinal ) ) cmd.Verbosity = Verbosity.Human;
@@ -233,7 +236,7 @@ internal static class Program
 		else archive = UnityArchive.Read( cmd.Package, progress, CancellationToken.None, cmd.Assets );
 		using ( archive )
 		{
-			var result = UnityImport.Run( archive, cmd.Assets, ImportOptions.Auto( scenes: cmd.Scenes ), progress, CancellationToken.None, extractChannels: Extract, resizeNpot: ResizeNpot );
+			var result = UnityImport.Run( archive, cmd.Assets, ImportOptions.Auto( scenes: cmd.Scenes, code: cmd.Code ), progress, CancellationToken.None, extractChannels: Extract, resizeNpot: ResizeNpot );
 
 			PrintReport( archive, result, cmd.Verbosity, cmd.Report );
 
@@ -305,6 +308,7 @@ internal static class Program
 		Console.WriteLine( "  [report.json]           Report path (default: " + CliSettings.DefaultReportFile + " in the current directory)" );
 		Console.WriteLine( "Options:" );
 		Console.WriteLine( "  --scenes                 Also convert Unity scenes" );
+		Console.WriteLine( "  --code                   Also convert Unity runtime scripts to generated components (default: off)" );
 		Console.WriteLine( "  --import-shaders         Opt in to Shader Graph conversion (default: off; graph materials keep hand-written routes)" );
 		Console.WriteLine( "  --no-shadergraph         Explicitly disable Shader Graph conversion (kept for compatibility; same as the default)" );
 		Console.WriteLine( "  --folders A,B            Import only these immediate Assets/ subfolders (non-interactive; '*' = all)" );
