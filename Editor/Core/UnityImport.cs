@@ -716,7 +716,8 @@ public static class UnityImport
 					cancel.ThrowIfCancellationRequested();
 					var port = UnityScriptPort.Resolve( code.Guid );
 					var status = UnityCode.Label( code.Role );
-					string file = null, sha = null;
+					string file = null, sha = null, onDisk = null;
+					var handEdited = false;
 					if ( code.Role == UnityCodeRole.Runtime && port != null )
 					{
 						if ( codeRoot == null )
@@ -727,11 +728,18 @@ public static class UnityImport
 							var destinationFile = DiskPath( codeRoot, file );
 							var content = UnityScriptPort.Render( port );
 							sha = ImportMergePlan.HashText( content );
-							var onDisk = ImportMergePlan.HashFile( destinationFile );
+							onDisk = ImportMergePlan.HashFile( destinationFile );
 							// A hand edit wins: the generated file belongs to the user once they change it.
+							// The entry is written back with HandEdited and the on-disk hash, so this run does
+							// not destroy the provenance that keeps the edit safe on the next one.
 							var edited = onDisk != null && onDisk != sha && previous != null
-								&& previous.TryGetValue( code.Guid, out var known ) && onDisk != known.Sha256;
-							if ( edited ) Issue( code.Path, "code-hand-edited", $"{file} was edited by hand since the last import; it was kept and not overwritten." );
+								&& previous.TryGetValue( code.Guid, out var known )
+								&& (known.HandEdited || onDisk != known.Sha256);
+							if ( edited )
+							{
+								handEdited = true;
+								Issue( code.Path, "code-hand-edited", $"{file} was edited by hand since the last import; it was kept and not overwritten." );
+							}
 							else
 							{
 								File.WriteAllText( CodeOutput( file ), content );
@@ -746,7 +754,7 @@ public static class UnityImport
 					else if ( code.Role == UnityCodeRole.EditorOnly )
 						Issue( code.Path, "code-editor-only", $"script '{code.ClassName}' is editor-only (UnityEditor); it has no s&box counterpart." );
 					var ported = emittedGuids.Contains( code.Guid );
-					scripts.Add( new JsonObject
+					var entry = new JsonObject
 					{
 						["Guid"] = code.Guid,
 						["Source"] = code.Path,
@@ -754,11 +762,15 @@ public static class UnityImport
 						["Class"] = code.ClassName,
 						["Namespace"] = code.Namespace,
 						["Role"] = status,
-						["Status"] = ported ? "Ported" : status,
+						["Status"] = ported ? "Ported" : handEdited ? "HandEdited" : status,
 						["EmittedType"] = ported ? port.EmittedType : null,
-						["File"] = ported ? file : null,
-						["Sha256"] = ported ? sha : null,
-					} );
+						["File"] = ported || handEdited ? file : null,
+						// A kept hand edit records the ON-DISK hash, not the render's, so `onDisk != known.Sha256`
+						// and the HandEdited flag both still identify the file as the user's on the next import.
+						["Sha256"] = ported ? sha : handEdited ? onDisk : null,
+					};
+					if ( handEdited ) entry["HandEdited"] = true;
+					scripts.Add( entry );
 				}
 				// Orphan rule: a manifest entry whose source script is gone is deleted only while its
 				// generated file still has the manifest's hash. A hand-edited orphan is kept and named.
@@ -769,12 +781,12 @@ public static class UnityImport
 						var path = DiskPath( codeRoot, orphan.File );
 						var hash = ImportMergePlan.HashFile( path );
 						if ( hash == null ) continue;
-						if ( hash == orphan.Sha256 ) codeDeletes.Add( path );
+						if ( hash == orphan.Sha256 && !orphan.HandEdited ) codeDeletes.Add( path );
 						else
 						{
 							Issue( orphan.File, "code-hand-edited", "its source script is gone, but the generated file was edited by hand; it was kept." );
 							scripts.Add( new JsonObject { ["Guid"] = orphan.Guid, ["Source"] = null, ["Assembly"] = null, ["Class"] = null,
-								["Namespace"] = null, ["Role"] = "Orphan", ["Status"] = "HandEdited", ["EmittedType"] = null, ["File"] = orphan.File, ["Sha256"] = hash } );
+								["Namespace"] = null, ["Role"] = "Orphan", ["Status"] = "HandEdited", ["EmittedType"] = null, ["File"] = orphan.File, ["Sha256"] = hash, ["HandEdited"] = true } );
 						}
 					}
 				}
@@ -2046,7 +2058,7 @@ public static class UnityImport
 /// </summary>
 internal sealed class CodeManifest
 {
-	internal sealed record Entry( string Guid, string File, string Sha256 );
+	internal sealed record Entry( string Guid, string File, string Sha256, bool HandEdited = false );
 
 	/// <summary>GUID to entry. Null when there is no readable manifest (a first run, or a hand-deleted one).</summary>
 	public Dictionary<string, Entry> Entries { get; } = new( StringComparer.OrdinalIgnoreCase );
@@ -2067,7 +2079,7 @@ internal sealed class CodeManifest
 				if ( script["Guid"]?.GetValue<string>() is not { Length: 32 } guid ) continue;
 				if ( script["File"]?.GetValue<string>() is not { Length: > 0 } file ) continue;
 				if ( script["Sha256"]?.GetValue<string>() is not { Length: 64 } sha ) continue;
-				manifest.Entries[guid] = new Entry( guid, file, sha );
+				manifest.Entries[guid] = new Entry( guid, file, sha, script["HandEdited"]?.GetValue<bool>() == true );
 			}
 			return manifest;
 		}
