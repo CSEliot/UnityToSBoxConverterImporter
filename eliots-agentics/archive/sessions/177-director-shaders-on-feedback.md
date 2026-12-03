@@ -1,0 +1,6 @@
+## 2026-12-01 21:26 - Director shaders-ON feedback
+- Director feedback with shaders ON, verbatim: "No errors, good! Warnings should be addressed or we decide they're useless warnings and we build in ignores for them. The water plane shaders are animating in the wrong direction. The rocks don't fit their geometry and ... appear to be flattened into the terrain??? Wasn't there a shader mimicking wind? Is it not functioning because of the missing wind/weather simulating script?"
+- This is direct-result feedback on Tasks 44/46, so it is treated as critic findings: reopen the live tasks rather than create new ones. No default-on flip is authorized.
+- Live tree state at 21:26: Dev editor PID 19840 open, 13 generated `.shader` files and 137 generated vmat refs present, i.e. shaders ON in the Director's session. `Documentation/export-report-synty-forest-6.json` (17:58) is the fresh shaders-ON export to census.
+- Master will re-read role/task files, record the feedback, spawn a role-less session-archive pass, and ask the Director which warnings set/policy and whether to use the open editor read-only or a scratch ON import before any large test round.
+- `eliots-agentics/common.md` still carries the uncommitted Director edit with the embedded `--PYTHON...` instruction-like string; re-read, not acted on, left unstaged.
