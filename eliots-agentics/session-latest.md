@@ -30,6 +30,30 @@ to support this 10 Step Validation Process:
 
 ## Notes FROM Task Master
 
+## 2026-12-03 07:50 - 48.1 CLOSED: shader replacement registry committed be2d353 (local, not pushed)
+
+- Task 48.1 (Custom Shader Heuristics Detection) reached DONE? YES! by the critic's own round-3 verdict `no further changes`, after three rounds (changes required -> changes required -> no further changes). Committed be2d353 on urp_6_7_support, 10 files, +958/-27, NOT pushed (the Director has not ruled on pushing this round).
+- What it does: NEW Editor/Core/{ShaderReplacementRegistry,UnityShaderHeuristic,UnityShaderSignature}.cs replace the two hardcoded predicates (UnityMaterial's filename equality and UnityWater.IsWaterMaterial) with one ordered, data-driven rule library (water -> glass -> foliage) scoring on property names, corroborators and graph stem. Predictions on the 217 .mat corpus: foliage 40/40, water 3/3, glass 6, unmatched 196 (168 .mat + 28 terrain layers), 0 false positives; confidence now spans 0.83-1.00 so the 0.70 floor can reject an uncorroborated match.
+- Gate: no behaviour change - head vs new Assets trees byte-identical, 3033 files each, diff 0 bytes; unresolved 44 identical per-code; warnings 7 with empty multiset delta; Information 10369 -> 10373 = exactly the 4 new grouped `shader-heuristic:` lines; Completion.Errors 0/0; verify_output checked 1634 files, 0 problems. Verified independently by me (`diff -rq`, file counts, vmat tallies, grep for the deleted predicates, hash parity of all six reviewed blobs).
+- Deferred by design: the node-type fingerprint and alpha-test traits move to 48.2/48.3, recorded in the reply, the journal and the signature's class comment.
+- My own error, corrected: the 48.1 OTHER: line said 3035 files per Assets tree; it is 3033/3033 (3035 counted head/report.json and head/run.log as well). The critic caught it.
+- NEXT: 48.2 (foliage wind route) and 48.3 (water surface route) are unblocked by 48.1 and by the provisional answers, but the session is now out of work that does not need the Director: (a) engine-vs-md protocol, (b) 49's Code/imported/ go-ahead, (c) whether to push be2d353 and whether to keep going on 48.2/48.3 without his eyes on captures.
+
+## 2026-12-03 07:45 - PROTOCOL DEVIATION FLAGGED: this project runs the md protocol, the engine owns state elsewhere
+
+- The `eliots-agentics-context` skill now says `{cseliot}/1-Development/9-agentics/eliots-agentics/engine/` (Python CLIs) is the only legal writer of `status.md` headers, review entries, `Tree:` manifests and derivation, and that hand-editing a header is "doing it wrong". THIS project's `eliots-agentics/` is the md-only tree: no `engine/`, no `harness/` beyond `harnesses/hermes.md`, and `common.md` + `roles/*.md` here define hand-written protocol.
+- Consequence: every header write I made this turn (48, 48.1-48.5, 49) and every `## Clarification Q&A` / `## Notes` write is a deviation from the newer framework rule, done because this tree has no engine to call. Backups kept at `C:/Users/Eliot/AppData/Local/hermes/profiles/hermes-sbox/cache/scratch/t48_handpatch_20261203T0740/` (task.md + status.md for 48 and 49, plus the template).
+- ASKED the Director (clarify 07:35, timed out): engine now / stay on md / stop the loop. No answer. Continuing on the tree's own md rules until he rules, and the question is re-asked on the next turn he is present for.
+- Also asked and unanswered: 49's acceptance bar and the `Code/imported/` blast-radius decision. 49 stays at gate 3 (plan posted, PERMISSION withheld) rather than starting production code into the game assembly on a provisional default.
+
+## 2026-12-03 06:40 - Master turn 1: tasks 48 and 49 open, no worker dispatched yet
+
+- Board: `tasks/` now holds `48 - Finish Shader Support` (art+wind shader library plus completing the ShaderGraph 1-1 translation) and `49 - Implement Code Import Part 1` (import SyntyForest runtime C# per task 45 plan, enough for SyntyForest to import). Both were created by the Director at 05:48-05:58 with NO worker run yet; both status headers are the untouched template (STARTED/CLARIFIED/HISTORY/REVIEWED/DONE all NO, WORKER `{subagent_id}` unsubstituted).
+- 48 supersedes 44/46/47 for shader scope; those stay REVIEWED YES / DONE NO and may still be written by appropriate roles. Wind (1A) and fog-ring (2B defer) answers for 44 are now moot for 44 but binding on 48: no fog-ring white COLOR stream this round.
+- Grounding checked on disk for the briefs: SyntyForest has ZERO `.shader` files; its shaders are 22 `.shadergraph` files under `Assets/Synty/PNB_Core/Shaders` and `Assets/Synty/PolygonGeneric/Shaders`. The two task-48 graphs are `PNB_Core/Shaders/Foliage.shadergraph` (359 nodes; wind tokens inside) and `PNB_Core/Shaders/Water.shadergraph` (381 nodes, 16 SubGraph nodes). Both use the newer object-reference JSON (separate objects, 1404 objects in Foliage), so any reader must walk `raw_decode` objects, not `m_Nodes[0]`.
+- Importer today: `Editor/Core/ShaderGraphNodeTable.cs` is 143 lines covering only arithmetic/lerp/remap/sine/branch/split/time/sample2D/uv/tiling/vertexcolor/position/normal/noise. No `ShaderGraph*.cs` file mentions CustomExpression, Property node uniforms beyond default, Keyword, or StaticSwitch, so graph Property nodes are likely stubbed and wind uniforms are not exposed. That gap is the 48 work.
+- Tree for workers: HEAD eaae8e8 on origin/urp_6_7_support; 86 modified + 81 untracked paths of unrelated churn (Libraries/, .obsidian/, the tasks/44 -> archive/tasks/44 move, roles churn). Stage explicit paths only. No sbox-dev.exe running at 06:35.
+
 ## 2026-12-03 05:52 - DIRECTOR ANSWERS: 2B defer fog ring, 3A camera 7 confirmed
 
 Recorded from the Director in chat, resolving two of the four rollover-7 decisions:
