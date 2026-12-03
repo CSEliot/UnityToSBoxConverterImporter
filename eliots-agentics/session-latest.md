@@ -30,6 +30,14 @@ to support this 10 Step Validation Process:
 
 ## Notes FROM Task Master
 
+## 2026-12-03 05:52 - DIRECTOR ANSWERS: 2B defer fog ring, 3A camera 7 confirmed
+
+Recorded from the Director in chat, resolving two of the four rollover-7 decisions:
+- 2B (fog ring): DEFER the white COLOR stream. His words: the fog ring shows in several photos but he did not specify it, so defer. No fog-ring code this round.
+- 3A (camera 7): CONFIRMED the camera-7 Unity reference frame came from the saved Camera (7) transform, so the salmon band in that frame is terrain paint. No camera-moved answer needed.
+- 1/4 (wind now vs off; close 44/46/47 now vs hold): NOT answered as a pick. The Director said he is authoring a NEW task that will answer it. Do not close 44/46/47 and do not turn foliage wind on until that task folder appears under tasks/.
+Next: watch tasks/ for the new folder, then follow the Master loop on it; 44/46/47 stay REVIEWED YES / DONE NO.
+
 ## 2026-12-03 05:28 - ROLLOVER 7: status + next steps at the Director's session migration
 
 STATUS
