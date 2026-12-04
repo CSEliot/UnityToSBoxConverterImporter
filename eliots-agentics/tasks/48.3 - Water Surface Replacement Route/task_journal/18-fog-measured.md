@@ -1,0 +1,26 @@
+# 18-fog-measured
+
+# 18-fog-measured
+
+MATERIAL RELOAD AND MEASUREMENT (2026-12-04 22:11-22:13, Task Worker, editor PID 49412 - the instance with -allowlocalhttp; the other editor, 24860, was left alone).
+
+ACCESSOR FOUND. `Material.GetFloat` does not exist, but `GetVector4` does (it is what `WaterBody.RefractionFog` itself calls), so no guessing was needed. `Material.Load` on both live sidecars, read back from the editor's own material system: water_lake.water.vmat and water_stream.water.vmat both return IsError=False, WaterFogDepthRange = `0,27.441,0,0`, Opacity = `0.768,0.768,0.768,0.768`, WaterFogDistance = 1, WaterFogAttenuationDistance = 250, WaterFogDepthCurve = 1. The engine-side build is confirmed too: reflecting `WaterBody.RefractionFog` in the PLAY scene gives HeightEnabled=True, BaseHeight=11.929, HeightFalloff=27.441, HeightExponent=1, HeightColor=0.02/0.09/0.02/1.00, DistanceEnabled=True at AttenuationDistance=250. So end = 27.441 is genuinely live in the engine, not just on disk, and SurfaceOrigin.z = 39.37 (11.929 + 27.441). The fog values the arithmetic assumed are the values the renderer holds.
+
+CAPTURE. play_start, Camera (2) enabled with FOV 60 at 336.6115,-818.0161,308.5032 (transform read back from the play scene: exact), camera_screenshot 1280x720 ->
+Documentation/Unity-To-SBox-Automated/captures/a48.3-water-fog27/shot-02-camera-2-fog27.png (22:11:20). Patch x 0.30-0.60, y 0.62-0.85 = 384x166 px; vision confirms that band is open pond, not bank.
+
+TOOLING CHECK. numpy IS present in plain python3 (2.4.6) without `env -u PYTHONPATH`, so the calc ran in numpy+Rec.709 luma (PIL fallback not needed). It reproduces the earlier numbers exactly: a48.3-water-alpha768 -> 168.9/178.1/113.5, luma 171.5; a48.3-water-after -> 163.4/172.0/104.2, luma 165.3; alpha768 frame 160.4/175.0/97.5. Same instrument.
+
+RESULT. shot-02-camera-2-fog27: patch mean RGB 183.1/199.0/131.6, luma 190.8, std 0.24, span 3.7 (p10 190.7 / p50 190.8 / p90 191.0); whole frame 175.8/195.5/123.2, luma 186.1. Against the old-range capture that is +14.2/+20.9/+18.1 and +19.3 luma - the pond got BRIGHTER, and luma 190.8 is nowhere near the predicted 132-150.
+
+BUT the session-to-session comparison is confounded, and I measured that rather than assume it. Six patches across the frame moved together between the two sessions: sky +23.4 luma, left bank +20.3, bottom grass +18.9, pond +19.3, right edge +15.6, centre land +14.8 - that is, the non-water land and sky moved as much as the water, so this frame is globally brighter than the alpha768 frame and the absolute 190.8 vs 171.5 says nothing about fog.
+
+SO I RAN THE COMPARISON THAT IS NOT CONFOUNDED: an A/B/A inside one play session, changing only WaterFogDepthRange on the live water materials (`Material.Set("WaterFogDepthRange", new Vector4(0,end,0,0))` on all 3 water bodies, read back after each set), same camera, same frame, seconds apart:
+  A1 end 27.441  -> patch 183.1/199.0/131.6, luma 190.8, std 0.24   (shot-02-camera-2-fog27.png)
+  B  end 230.315 -> patch 184.3/199.2/132.4, luma 191.2, std 0.45   (ab-old230.png)
+  A2 end 27.441  -> patch 183.2/199.0/131.6, luma 190.8, std 0.29   (shot-03-camera-2-fog27-restored.png)
+An 8.4x change of fog end moves the patch by 1.2/0.2/0.8 RGB levels (luma 0.4) and the whole frame by 0.3/0.1/0.4. The A1->B->A2 bracket returns to the same value, so the frame is reproducible within this session and the ~1 level is real signal, not noise. The restore was verified by reading the value back (0,27.441,0,0); nothing was saved, and no file on disk was touched.
+
+VERDICT - THE PREDICTION IS FALSIFIED, IN SIGN AND MAGNITUDE. The fog range fix is not a lever at all at this camera: making the through-surface fog 8.4x denser changed the pond's rendered colour by about one level where the arithmetic predicted a 30-45 level fall to 132-150. Since the engine demonstrably holds HeightFalloff=27.441 and BaseHeight=11.929 for the material the water is drawing with, the falsifier named in note 17 applies in its strong form: the fog does not reach what is composited at this patch. It is not a configuration miss (the config is live) and not a magnitude miss (8x is invisible); the through-surface fog term contributes essentially nothing to the pixels the camera sees here.
+
+WHAT THAT RULES OUT AND LEAVES. Ruled out: re-expressing WaterFogDepthRange over the body's real depth as a route to the Unity band (116.9/100.0/63.1, luma 100.0), and more generally any further tuning of the water fog colour/depth as the lever - the term is ~1 level wide at this pose, so no value of it can close a 90-level gap. Left standing: the surface/lit term. That is consistent with note 17's own algebra, where the two-measurement solve put surface-only S at 161.5/169.9/101.0 (luma ~166) - already above anything fog could pull it to, because what the surface adds is direct sun, specular and its own bright tint, not fogged bed seen through it. The pond's brightness at this camera is a surface-shading question, so the next candidate is the surface term (sun/specular/intensity and the surface colour chain), not the volume. I did not investigate that here: scope was this capture and this measurement.

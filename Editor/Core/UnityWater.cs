@@ -18,6 +18,17 @@ namespace ImportUnityPackage;
 /// 2) Flat horizontal pond/lake planes meeting deterministic heuristic checks emit Sandbox.WaterBody
 ///    components in scene conversion; non-qualifying or tilted river segments fall back cleanly to Tier 1.
 /// </summary>
+/// <remarks>
+/// MEASURED CEILING OF THE VOLUME ROUTE (task 48.3, task_journal/20-lighting-measured.md): the lift on an
+/// imported water body is the scene's exposure and tone curve applied to a faithful albedo, not a wrong value
+/// this converter emits. The measured transfer is linear - L = slope * (SurfaceColor * opacity) + floor, slope
+/// 3.13/2.72/4.25 - with a specular floor of about 50 that survives with albedo at zero, below Unity's 100.9,
+/// so the Unity band is only reachable by inventing an approximately 0.33x exposure derate. Separately, the
+/// volume's refraction composite is flat even at opacity 0 (ablation B5, still a teal field, not a bed), so the
+/// bed is never shown through the surface. Both name the same limit: the Unity water look - transparency, a
+/// submerged bed, a shallow-to-deep gradient and shore foam - needs the PLANE route, which the Director has not
+/// chosen.
+/// </remarks>
 public static class UnityWater
 {
 	// Developer-tweakable heuristic thresholds for promoting flat water meshes to Sandbox.WaterBody.
@@ -108,6 +119,8 @@ public static class UnityWater
 		double Smoothness,
 		double ShallowsOpacity,
 		double BaseOpacity,
+		double WaterDepthMetres,
+		double DepthVisibilityMetres,
 		double DeepHeightMetres,
 		double VeryDeepHeightMetres,
 		double ShoreEdgeThicknessMetres,
@@ -169,6 +182,10 @@ public static class UnityWater
 		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.776 ) ), 0.0, 1.0 );
 		var shallowsOpacity = Math.Clamp( material.Number( "_Shallows_Opacity", 0.819 ), 0.0, 1.0 );
 		var baseOpacity = Math.Clamp( material.Number( "_Base_Opacity", material.Number( "_Overall_Alpha", 0.941 ) ), 0.0, 1.0 );
+		// The graph's fragment alpha is a depth ramp, not a constant: it lerps _Shallows_Opacity -> 1 over the
+		// water thickness measured by the DepthFade subgraph, i.e. it needs the authored depth and its divisor.
+		var waterDepthMetres = Math.Clamp( material.Number( "_Water_Depth", 0.0 ), 0.0, 50.0 );
+		var depthVisibilityMetres = Math.Clamp( material.Number( "_Depth_Visiblity", material.Number( "_Depth_Visibility", 15.0 ) ), 0.05, 1000.0 );
 		var deepHeightMetres = Math.Clamp( material.Number( "_Deep_Height", material.Number( "_Depth_Height", 2.34 ) ), 0.05, 50.0 );
 		var veryDeepHeightMetres = Math.Clamp( material.Number( "_Very_Deep_Height", 5.85 ), deepHeightMetres + 0.05, 100.0 );
 
@@ -192,6 +209,7 @@ public static class UnityWater
 			shoreFoamSrgb,
 			normalTexture, normalTiling, waterNormalTiling, normalIntensity, normalPanSpeed, waterNormalPanSpeed,
 			smoothness, shallowsOpacity, baseOpacity,
+			waterDepthMetres, depthVisibilityMetres,
 			deepHeightMetres, veryDeepHeightMetres,
 			shoreEdgeThicknessMetres, shoreEdgeOpacity,
 			enableFresnel, fresnelPower,
@@ -297,7 +315,12 @@ public static class UnityWater
 		// Source-faithful by default: the author's sRGB colours pass through at scale 1.0 and the source alpha is
 		// carried into the .vmat instead of being forced to 0.
 		var surfaceColor = ToScaledLinearRgba( p.ShallowSrgb, WaterSurfaceColorScale );
-		var fogColor = ToScaledLinearRgba( p.VeryDeepSrgb, WaterFogColorScale );
+		// Unity's ramp is shallow -> deep -> very deep over _Deep_Height / _Very_Deep_Height. The engine's
+		// through-surface fog is a ONE-colour depth fog, so it can carry a single stop of that ramp: the fog colour
+		// is the MIDDLE stop (_Deep_Color) arriving at the far end of the range, which is _Very_Deep_Height. Using
+		// the very-deep colour as the only fog colour collapsed the ramp and made the deepest tint arrive at the
+		// deep height; both are derived values from the .mat, not tuned ones.
+		var fogColor = ToScaledLinearRgba( p.DeepSrgb, WaterFogColorScale );
 
 		var detailScale = Math.Clamp( WaterDetailScaleInches * (0.04 / p.WaterNormalTiling), 32.0, 4096.0 );
 		var detailSpeed = Math.Clamp( p.WaterNormalPanSpeed * WaterDetailSpeedScale, 0.0, 10.0 );
@@ -306,9 +329,44 @@ public static class UnityWater
 
 		var smoothness = Math.Clamp( material.Number( "_Smoothness", material.Number( "_Glossiness", 0.92 ) ), 0.0, 1.0 );
 		var roughness = Math.Clamp( (1.0 - smoothness) * WaterRoughnessScale, 0.0, 1.0 );
-		var opacity = Math.Clamp( p.BaseOpacity * WaterSurfaceOpacityScale, 0.0, 1.0 );
+		// OPACITY IS A NOMINAL SINGLE-DEPTH PROXY, NOT THE GRAPH'S RAMP. Edge trace of Synty
+		// PNB_Core/Shaders/Water.shadergraph (fragment SurfaceDescription.Alpha, block 273a9497, traced in
+		// task_journal/15-alpha-trace.md):
+		//   Saturate( Subtract( Add( Remap( Saturate( DepthFade / 15 ), 0..1 -> _Shallows_Opacity..1 ),
+		//                             shoreFoam ),
+		//                        OneMinus( _Base_Opacity ) ) )
+		// DepthFade (subgraph abf4c2b1) is SceneDepth - screen position, i.e. PER-PIXEL view-space water
+		// thickness, and the divide divisor is a LITERAL 15.0 node in the graph, not a property. The material's
+		// _Depth_Visiblity (15) and _Water_Depth (0.697) are values the alpha chain does NOT read: the graph's 77
+		// reference names include _Shallows_Opacity, _Base_Opacity and _Enable_Shore_Foam but neither depth key
+		// (verified: 77 refnames, both absent). Sandbox.WaterBody takes Opacity as ONE scalar, so this derivation
+		// collapses that per-pixel ramp to a single point - the authored body depth over the same literal:
+		//   alpha_nominal = saturate( _Shallows_Opacity + (1 - _Shallows_Opacity) * saturate(depth/15)
+		//                             - (1 - _Base_Opacity) )
+		// A defensible single-depth proxy, not a reconstruction. _Base_Opacity 0.941 is the ramp's CEILING at
+		// full depth, never the coverage. The divisor below reads _Depth_Visiblity only because the shipped
+		// materials author 15, which happens to equal the graph's literal - a coincidence of these materials,
+		// not a dependency. The shore/foam term is additive and shore-masked, so it is zero across the body of
+		// the water and is not modelled here (the engine shader has no foam term at all). For Water_Lake:
+		// 0.819 + 0.181 * saturate(0.697/15) - 0.059 = 0.768.
+		var depthRamp01 = Math.Clamp( p.WaterDepthMetres / p.DepthVisibilityMetres, 0.0, 1.0 );
+		var derivedOpacity = p.ShallowsOpacity + ( 1.0 - p.ShallowsOpacity ) * depthRamp01 - ( 1.0 - p.BaseOpacity );
+		var opacity = Math.Clamp( derivedOpacity * WaterSurfaceOpacityScale, 0.0, 1.0 );
 
-		var fogDepthEnd = Math.Clamp( p.DeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
+		// Fog end is the depth the BODY actually has, not the far stop of Unity's colour ramp. WaterBody.Fog maps
+		// WaterFogDepthRange straight onto world height (BaseHeight = surface - end, HeightFalloff = end - start) and
+		// Fog.hlsl: CalculateHeightOpacity reduces that to opacity = saturate(depth / end) for a fragment `depth`
+		// below the surface, so the range end is the authored _Water_Depth - 0.697 m, 27.441 in - not
+		// _Very_Deep_Height (5.85 m, 230.315 in).
+		// MEASURED, and it contradicts the story this comment used to tell: an in-session A/B/A on the live body
+		// (WaterFogDepthRange end 27.441 <-> 230.315, an 8.4x change) moved the camera-2 patch 183.1 -> 184.3 ->
+		// 183.2 RGB, about ONE level out of 255 (task_journal/18-fog-measured.md). The through-surface fog is
+		// therefore not reaching the composite at this pose at all. The earlier claim that the fog "never replaces
+		// the captured bed, which is why lowering Opacity brightened the pond" is WITHDRAWN: it was falsified, and
+		// the brightening came from the surface term, not from the bed behind it.
+		// A body with no authored _Water_Depth keeps the previous ramp rather than an invented range.
+		var bodyDepthInches = p.WaterDepthMetres * UnityPrefabExport.UnitsPerMetre;
+		var fogDepthEnd = Math.Clamp( bodyDepthInches > 0.0 ? bodyDepthInches : p.VeryDeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
 		var attenuation = Math.Clamp( WaterFogAttenuationInches, 1.0, 4096.0 );
 		var curve = Math.Clamp( WaterFogDepthCurve, 0.1, 4.0 );
 		var refraction = Math.Clamp( WaterRefractionStrength, 0.0, 10.0 );
@@ -344,9 +402,17 @@ public static class UnityWater
 			("WaterFogDepthCurve", UnityMaterial.Quote( UnityMaterial.FormatFloat( curve ) )),
 			("WaterFogDepthRange", UnityMaterial.Quote( $"[0.000 {UnityMaterial.FormatFloat( fogDepthEnd )}]" )),
 			("WaterFogDistance", UnityMaterial.Quote( WaterFogDistanceEnabled ? "1" : "0" )) );
-		Section( "Underside",
-			("UndersideColor", Color4( fogColor )),
-			("UndersideOpacity", UnityMaterial.Quote( "0.000" )) );
+		// SUPPRESSED ON PURPOSE - do not add keys back here without a consumer in shaders/water.shader:
+		//  * Shore-foam values. WaterProfile still extracts _Shore_Foam_Color_Tint, _Shore_Edge_* and
+		//    _Shore_Foam_Intensity for the plane port (g_vShoreFoamColor / g_flShoreEdge* on
+		//    shaders/water_surface.shader), but the engine's water shader has NO foam term anywhere in
+		//    water.shader or water/*.hlsl, so emitting foam keys into this sidecar would be dead data that
+		//    reads like a look decision. Unity's foam is simply not reproducible on the volume route.
+		//  * UndersideColor / UndersideOpacity. The engine DOES consume both: water.shader:201-202 declare them
+		//    and :275,:283 read them on the flipped-winding underside draw. They are suppressed because Unity's
+		//    Water graph authors no underside colour anywhere, so any value here would be invented - and because
+		//    the engine default UndersideOpacity 0 already equals what we emitted, so omitting the keys changes
+		//    nothing on screen. The reason is "no authored Unity source", not "no consumer".
 
 		return text.Append( '}' ).ToString();
 	}
