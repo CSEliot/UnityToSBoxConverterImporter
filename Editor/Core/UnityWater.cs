@@ -19,15 +19,20 @@ namespace ImportUnityPackage;
 ///    components in scene conversion; non-qualifying or tilted river segments fall back cleanly to Tier 1.
 /// </summary>
 /// <remarks>
-/// MEASURED CEILING OF THE VOLUME ROUTE (task 48.3, task_journal/20-lighting-measured.md): the lift on an
-/// imported water body is the scene's exposure and tone curve applied to a faithful albedo, not a wrong value
-/// this converter emits. The measured transfer is linear - L = slope * (SurfaceColor * opacity) + floor, slope
-/// 3.13/2.72/4.25 - with a specular floor of about 50 that survives with albedo at zero, below Unity's 100.9,
-/// so the Unity band is only reachable by inventing an approximately 0.33x exposure derate. Separately, the
-/// volume's refraction composite is flat even at opacity 0 (ablation B5, still a teal field, not a bed), so the
-/// bed is never shown through the surface. Both name the same limit: the Unity water look - transparency, a
-/// submerged bed, a shallow-to-deep gradient and shore foam - needs the PLANE route, which the Director has not
-/// chosen.
+/// MEASURED BEHAVIOUR OF THE VOLUME ROUTE (task 48.3, task_journal/20-lighting-measured.md). Recorded as
+/// measurement, NOT as a final verdict and NOT as a routing recommendation - both are the Director's calls.
+/// The lift on an imported water body is the scene's exposure and tone curve applied to a faithful albedo,
+/// not a wrong value this converter emits: the transfer is linear (L = slope * (SurfaceColor * opacity) +
+/// floor, slope 3.13/2.72/4.25) with a specular floor near 50 that survives at albedo zero, below Unity's
+/// 100.9. Reaching the Unity band numerically therefore needs an invented ~0.33x exposure derate, which this
+/// code does not apply. The refraction composite being flat at opacity 0 (ablation B5, teal field) was later
+/// explained in source (task_journal/23-bed-revealed.md, 24-fog-mechanism.md): the captured bed IS present, and
+/// our own emitted through-surface fog overwrote it before composite - the engine's distance term we switched on
+/// over an engine that ships it off, plus a height range that saturated to 1 over the whole bed. ToWaterVolumeVmat
+/// now emits WaterFogDistance 0 and a _Very_Deep_Height range end, so that conclusion does not stand. What the
+/// measurements cannot do is decide what the importer should ship for qualifying water. The Director ruled on
+/// 2026-12-05 ("close enough to unity for now") and this shipped state reflects that ruling; the residual gap
+/// (surface ripples, refraction distortion, caustics, cool channel balance) is recorded as known, not open.
 /// </remarks>
 public static class UnityWater
 {
@@ -59,10 +64,30 @@ public static class UnityWater
 	//             blended by _Water_Near_Far_Balance, for graphs that declare that palette.
 	public static string WaterBodyPaletteSource { get; set; } = "Depth";
 
-	// Colour/opacity scales are 1.0 by default: the authors' values are fed through unchanged. The former
-	// 0.5 colour and 0.25 opacity scales were invented (no Unity source) and are removable here.
+	// Colour/opacity scales are 1.0 by default; the authors' colours are fed through unchanged. Opacity is the
+	// exception on the volume path: it is the derived Unity alpha scaled by WaterVolumeSurfaceCoverageScale
+	// below, because the engine treats that scalar as bed COVERAGE rather than as one sample of Unity's
+	// per-pixel blend. The former 0.5 colour and 0.25 opacity scales were invented (no Unity source) and are
+	// removable here.
 	public static double WaterSurfaceOpacityScale { get; set; } = 1.0;
 	public static double WaterSurfaceColorScale { get; set; } = 1.0;
+	// LOOK TUNABLE, NOT A DERIVATION (task 48.3, task_journal/27-surface-sweep.md). The derived Unity alpha
+	// is a PER-PIXEL depth ramp that alpha-blends over the scene; Sandbox.WaterBody takes Opacity as ONE scalar
+	// and water.shader:275 turns it into straight COVERAGE - "transmission = 1 - Opacity" - so the captured bed
+	// reaches the frame multiplied by (1 - Opacity). Measured on the live body at one camera pose, with the fog
+	// already off and everything else fixed (patch std / span as the bed-contrast read):
+	//   Opacity 0.768 (derived)  std 2.9  span 6.3   - flat opaque sheet, no bed
+	//   Opacity 0.768, SurfaceColor x0.5  std 4.1  span 9.0  - still no bed: brightness is not the lever
+	//   Opacity 0.768, g_fRoughness 0.6  std 4.4  span 11.5 - still no bed: specular is not the lever
+	//   Opacity 0.300 open std 10.9 span 25.1;  0.150 open std 14.8 span 34.9;  0.000 std 20.6 span 49.9
+	//   Unity reference (same camera)     std 18.4 span 43.0
+	// i.e. the bed's contrast through the surface is about (1 - Opacity) x the open-bed contrast, so the
+	// derived 0.768 removes ~77 percent of it. This scale maps the derived alpha onto the engine's coverage
+	// term; it has NO Unity source (Unity authors no such scale) and it is not derived from the .mat - the
+	// Director judges the look. 0.2 -> 0.1536 for Water_Lake. The sweep's closest numeric match to Unity's
+	// std 18.35 is opacity 0.0 (std 20.6), not 0.15; 0.2 was chosen as a lower bound that still shows the bed
+	// rather than as a fitted value.
+	public static double WaterVolumeSurfaceCoverageScale { get; set; } = 0.2;
 	// NEW MAPPING: _Distant_Water_Intensity multiplier when the distant palette is selected.
 	public static double WaterDistantIntensityScale { get; set; } = 1.0;
 	public static double WaterRoughnessScale { get; set; } = 0.35;
@@ -71,9 +96,17 @@ public static class UnityWater
 	public static double WaterDetailStrengthScale { get; set; } = 2.0;
 	public static double WaterRefractionStrength { get; set; } = 2.0;
 	public static double WaterFogColorScale { get; set; } = 1.0;
-	public static double WaterFogAttenuationInches { get; set; } = 250.0;
+	// Distance fog has NO Unity source: Water.shadergraph authors no distance/depth-from-surface fog at all,
+	// and the engine ships WaterFogDistance < Default(0) > OFF (water.shader:215). The converter used to switch
+	// it on, which alone put ~0.75 opacity over the pond (attenuation over the view distance). Measured
+	// (task_journal/26-reference-comparison.md): it was the dominant cause of the PALE MILKY LIFT, not of the
+	// flatness - with distance fog already off the plate was still flat, and journal 27 isolated opacity as the
+	// lever. Emit the engine default. The property is kept so an A/B can re-enable it.
+	public static bool WaterFogDistanceEnabled { get; set; } = false;
+	// Inert while WaterFogDistance is off (Fog.cs only builds the distance term when the bool is set). 128 is the
+	// ENGINE default (water.shader:216); the former 250 had no source in Unity or in the engine.
+	public static double WaterFogAttenuationInches { get; set; } = 128.0;
 	public static double WaterFogDepthCurve { get; set; } = 1.0;
-	public static bool WaterFogDistanceEnabled { get; set; } = true;
 
 	// Developer-tweakable routing and NEW MAPPING scales for non-volume water meshes (rivers/streams/canals).
 	public static string WaterSurfaceShader { get; set; } = "shaders/water_surface.shader";
@@ -317,9 +350,8 @@ public static class UnityWater
 		var surfaceColor = ToScaledLinearRgba( p.ShallowSrgb, WaterSurfaceColorScale );
 		// Unity's ramp is shallow -> deep -> very deep over _Deep_Height / _Very_Deep_Height. The engine's
 		// through-surface fog is a ONE-colour depth fog, so it can carry a single stop of that ramp: the fog colour
-		// is the MIDDLE stop (_Deep_Color) arriving at the far end of the range, which is _Very_Deep_Height. Using
-		// the very-deep colour as the only fog colour collapsed the ramp and made the deepest tint arrive at the
-		// deep height; both are derived values from the .mat, not tuned ones.
+		// is the MIDDLE stop (_Deep_Color). See the range comment below for why the range end is _Very_Deep_Height
+		// and not _Water_Depth.
 		var fogColor = ToScaledLinearRgba( p.DeepSrgb, WaterFogColorScale );
 
 		var detailScale = Math.Clamp( WaterDetailScaleInches * (0.04 / p.WaterNormalTiling), 32.0, 4096.0 );
@@ -344,29 +376,45 @@ public static class UnityWater
 		//   alpha_nominal = saturate( _Shallows_Opacity + (1 - _Shallows_Opacity) * saturate(depth/15)
 		//                             - (1 - _Base_Opacity) )
 		// A defensible single-depth proxy, not a reconstruction. _Base_Opacity 0.941 is the ramp's CEILING at
-		// full depth, never the coverage. The divisor below reads _Depth_Visiblity only because the shipped
-		// materials author 15, which happens to equal the graph's literal - a coincidence of these materials,
-		// not a dependency. The shore/foam term is additive and shore-masked, so it is zero across the body of
-		// the water and is not modelled here (the engine shader has no foam term at all). For Water_Lake:
-		// 0.819 + 0.181 * saturate(0.697/15) - 0.059 = 0.768.
+		// full depth, never the coverage. The divisor below reads _Depth_Visiblity rather than the graph's
+		// literal 15 so the proxy tracks the material: the three shipped materials all author 15, and if one
+		// ever authors another value this diverges from the graph deliberately, which is why the number is
+		// named here rather than inlined. The shore/foam term is additive and shore-masked, so it is zero
+		// across the body of the water and is not modelled here (the engine shader has no foam term at all).
+		// For Water_Lake: 0.819 + 0.181 * saturate(0.697/15) - 0.059 = 0.768.
+		//
+		// WHAT THE ENGINE DOES WITH THAT NUMBER IS NOT WHAT UNITY DOES WITH IT (measured, task_journal/27-surface-sweep.md).
+		// Unity alpha-blends a per-pixel ramp; water.shader:275 uses the single scalar as COVERAGE
+		// (transmission = 1 - Opacity, water.shader:283 coveredColor = SurfaceColor * (1 - transmission)), so a
+		// 0.768 puts 77 percent of the pixel on the surface colour and passes only 23 percent of the captured bed.
+		// A live in-session sweep at camera 2 held everything else fixed and moved only the surface: 0.768 -> flat
+		// sheet (patch std 2.9), SurfaceColor halved -> still flat (4.1), roughness 0.6 -> still flat (4.4),
+		// opacity 0.30 -> bed reads (10.9), 0.15 -> reads clearly (14.8), 0.0 -> open bed (20.6); Unity's own
+		// frame measures 18.4. Opacity is the ONLY lever of the three, and the response is linear in (1 - Opacity).
+		// That is a real engine-shader difference, not a value error, so the derived alpha is kept as the source
+		// value and mapped through WaterVolumeSurfaceCoverageScale - a LOOK tunable with no Unity source, not a
+		// derivation. Fudging the derivation itself would hide the difference; this way the numbers are visible.
 		var depthRamp01 = Math.Clamp( p.WaterDepthMetres / p.DepthVisibilityMetres, 0.0, 1.0 );
 		var derivedOpacity = p.ShallowsOpacity + ( 1.0 - p.ShallowsOpacity ) * depthRamp01 - ( 1.0 - p.BaseOpacity );
-		var opacity = Math.Clamp( derivedOpacity * WaterSurfaceOpacityScale, 0.0, 1.0 );
+		var opacity = Math.Clamp( derivedOpacity * WaterSurfaceOpacityScale * WaterVolumeSurfaceCoverageScale, 0.0, 1.0 );
 
-		// Fog end is the depth the BODY actually has, not the far stop of Unity's colour ramp. WaterBody.Fog maps
-		// WaterFogDepthRange straight onto world height (BaseHeight = surface - end, HeightFalloff = end - start) and
-		// Fog.hlsl: CalculateHeightOpacity reduces that to opacity = saturate(depth / end) for a fragment `depth`
-		// below the surface, so the range end is the authored _Water_Depth - 0.697 m, 27.441 in - not
-		// _Very_Deep_Height (5.85 m, 230.315 in).
-		// MEASURED, and it contradicts the story this comment used to tell: an in-session A/B/A on the live body
-		// (WaterFogDepthRange end 27.441 <-> 230.315, an 8.4x change) moved the camera-2 patch 183.1 -> 184.3 ->
-		// 183.2 RGB, about ONE level out of 255 (task_journal/18-fog-measured.md). The through-surface fog is
-		// therefore not reaching the composite at this pose at all. The earlier claim that the fog "never replaces
-		// the captured bed, which is why lowering Opacity brightened the pond" is WITHDRAWN: it was falsified, and
-		// the brightening came from the surface term, not from the bed behind it.
-		// A body with no authored _Water_Depth keeps the previous ramp rather than an invented range.
-		var bodyDepthInches = p.WaterDepthMetres * UnityPrefabExport.UnitsPerMetre;
-		var fogDepthEnd = Math.Clamp( bodyDepthInches > 0.0 ? bodyDepthInches : p.VeryDeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
+		// Fog end is the far stop of Unity's authored ramp: _Very_Deep_Height (5.85 m, 230.315 in here), where the
+		// shallow -> deep -> very-deep gradient finishes. The mapping is BaseHeight = SurfaceOrigin.z - end with
+		// HeightFalloff = end - start, and Fog.hlsl:CalculateHeightOpacity gives
+		// gradient = saturate( 1 - (height - BaseHeight) / falloff ) - i.e. it is 0 at the surface and SATURATES TO 1
+		// at or below BaseHeight, which is `end` inches under the surface.
+		// THIS IS WHY THE EARLIER CHANGE TO _Water_Depth WAS WRONG, not a tuning preference: at end = _Water_Depth
+		// (27.441 in) the BaseHeight sits ABOVE the measured bed (Terrain 34.0 in below the surface), so the whole
+		// bed is at 100 percent fog colour. The best-fit range end is _Very_Deep_Height, which gives about 15 percent
+		// at 34 in instead of 100 percent. The in-session A/B/A on the live body (end 27.441 <-> 230.315) moved the
+		// patch only about one level (183.1 -> 184.3 -> 183.2, task_journal/18-fog-measured.md) precisely because
+		// the DISTANCE term was still on and had already covered ~75 percent of the composite, leaving the height
+		// product only the remaining ~25 percent; that is why the fog looked inert and why this task also emits
+		// WaterFogDistance 0 (the engine's own default). See task_journal/24-fog-mechanism.md.
+		// HONEST LIMITATION: the visible water depth is a SCENE fact (terrain under the surface), not a value in the
+		// .mat, so the importer cannot derive the bed distance. _Very_Deep_Height is an authored-value BEST FIT for
+		// the ramp, not a derivation from the geometry, and it is stated as such rather than presented as measured.
+		var fogDepthEnd = Math.Clamp( p.VeryDeepHeightMetres * UnityPrefabExport.UnitsPerMetre, 4.0, 4096.0 );
 		var attenuation = Math.Clamp( WaterFogAttenuationInches, 1.0, 4096.0 );
 		var curve = Math.Clamp( WaterFogDepthCurve, 0.1, 4.0 );
 		var refraction = Math.Clamp( WaterRefractionStrength, 0.0, 10.0 );
